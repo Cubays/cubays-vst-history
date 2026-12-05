@@ -1,0 +1,61 @@
+{
+  "id": "vst-history",
+  "name": "VST History",
+  "version": "0.4.0",
+  "author": "Cubays",
+  "description": "Restores MixConsole History recording for VST instrument parameter edits on Instrument, Drum, Sampler, and F11 VST Instruments rack slots, and makes Undo / Redo of a preset switch restore the whole preset, for instruments and for insert effects (VST3 and VST2). Since 0.4 a Kontakt instrument load / unload is undoable too.",
+  "cubase": ["16.0.5.174"],
+  "hotReload": false,
+  "dll": "vst-history.dll",
+  "skin": [],
+  "settings": [
+    {
+      "key": "wholePresetUndo",
+      "type": "bool",
+      "label": { "en": "Whole-preset Undo for preset switches", "zh": "换预设时整套预设撤销" },
+      "hint": { "en": "Off: instrument and insert edits are recorded as in stock Cubase / 0.1, but Undo of a preset switch only restores parameter values. Takes effect within a few seconds.", "zh": "关闭后乐器和插入效果的编辑照常记录，但撤销换预设只还原参数值（Cubase 原有 / 0.1 的行为）。几秒内生效。" },
+      "default": true
+    },
+    {
+      "key": "wholePresetUndoInserts",
+      "type": "bool",
+      "label": { "en": "Whole-preset Undo for insert effects", "zh": "插入效果也整套预设撤销" },
+      "hint": { "en": "Off: insert effects keep Cubase's parameter-only Undo of a preset switch; instruments are not affected. An insert is only covered while its plug-in window is open (or for a preset loaded from Cubase's preset menu). Takes effect within a few seconds.", "zh": "关闭后插入效果的换预设撤销只还原参数（Cubase 原有行为），乐器不受影响。插入效果只在其插件窗口打开时（或通过 Cubase 预设菜单载入预设时）才被覆盖。几秒内生效。" },
+      "default": true
+    },
+    {
+      "key": "loadUndo",
+      "type": "bool",
+      "label": { "en": "Undo for instrument loads (Kontakt)", "zh": "乐器载入也可撤销（Kontakt）" },
+      "hint": { "en": "Loading or removing an instrument inside Kontakt (or another plug-in listed in loadUndoPlugins of vst-history.json) gets its own MixConsole History entry, \"<Plug-in> / Sound change\", whose Undo / Redo puts the whole plug-in state back. Only for a load made in the plug-in's own window. Needs the whole-preset switch above. Takes effect within a few seconds.", "zh": "在 Kontakt（或 vst-history.json 的 loadUndoPlugins 里列出的其他插件）里载入或移除乐器，会在混音台历史里生成一条「<插件> / 音色变更」，撤销 / 重做时整个插件状态一起还原。仅限在插件自己的窗口里操作的载入。需要上面的整套预设撤销开关打开。几秒内生效。" },
+      "default": true
+    },
+    {
+      "key": "wholeStateMinParams",
+      "type": "int",
+      "label": { "en": "Parameters that make an edit a preset switch", "zh": "改动多少个参数才算换预设" },
+      "hint": { "en": "An edit that changes at least this many parameters of one instrument or insert at once gets a whole-preset Undo even if the plug-in never announced a switch (announced switches always do). 1 = every edit, knobs included.", "zh": "一次编辑改动同一乐器或插入效果至少这么多个参数时，即使插件没有通知换预设，也整套撤销（插件通知过的总是整套）。1 = 所有编辑都整套，旋钮也一样。" },
+      "default": 2,
+      "min": 1,
+      "max": 64
+    },
+    {
+      "key": "capStateMB",
+      "type": "int",
+      "label": { "en": "Largest plug-in state kept (MB)", "zh": "单个插件状态上限（MB）" },
+      "hint": { "en": "A state over this size is not kept; that plug-in's switches fall back to parameter-only Undo.", "zh": "超过此大小的状态不保存，该插件的换预设撤销退回只还原参数。" },
+      "default": 8,
+      "min": 1,
+      "max": 512
+    },
+    {
+      "key": "capTotalMB",
+      "type": "int",
+      "label": { "en": "All kept plug-in states together (MB)", "zh": "所有保存的状态合计上限（MB）" },
+      "hint": { "en": "When reached, the oldest entries lose their stored state and fall back to parameter-only Undo.", "zh": "达到后最老的条目丢掉保存的状态，退回只还原参数。" },
+      "default": 128,
+      "min": 8,
+      "max": 4096
+    }
+  ]
+}
