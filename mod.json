@@ -1,8 +1,10 @@
 {
   "id": "vst-history",
   "name": "VST History",
-  "version": "0.4.0",
+  "version": "1.0.0",
   "author": "Cubays",
+  "repo": "Cubays/cubays-vst-history",
+  "minCubays": "1.0.0",
   "description": "Restores MixConsole History recording for VST instrument parameter edits on Instrument, Drum, Sampler, and F11 VST Instruments rack slots, and makes Undo / Redo of a preset switch restore the whole preset, for instruments and for insert effects (VST3 and VST2). Since 0.4 a Kontakt instrument load / unload is undoable too.",
   "cubase": ["16.0.5.174"],
   "hotReload": false,

@@ -3,7 +3,7 @@
  * parameter edits (Instrument / Drum / Sampler tracks and F11 rack instruments).
  *
  * Uses Cubase's own MixConsole History pipeline (gesture merging, 10s coalescing,
- * undo/redo suppression, formatting, and value restoration) via four small detours:
+ * undo/redo suppression, formatting, and value restoration) via ten detours (the formatName one is optional; the numbered list below groups them):
  *   1. MixerHistory::shouldTrack (0x2CF9B10): allow automatable VST parameter edits
  *      (val != nullptr, tag >= 0x1069) on VstCtrlEffect under an ASynthSlot belonging
  *      to a project-mixer VstInstrumentChannel (under "VST Mixer\Channels") or the F11
@@ -37,12 +37,12 @@
  *      (instruments, inserts, faders, sends, EQ):
  *      - Unbound F11 rack synth keys (whose last active output was deactivated) are pruned
  *        immediately from pending and staged so commitKey never creates an invisible ghost
- *        change or ghost GDeviceAction (H2 / C1).
+ *        change or ghost GDeviceAction.
  *      - Dead keys (resolveValueKey == nullptr) are pruned immediately on demand whenever
  *        any live key is ready to commit (so a dead key never wedges 0x2CF2A30 line 120 or
- *        contaminates an unrelated action, H1 / C1), and otherwise kept for a 2.0s grace
+ *        contaminates an unrelated action), and otherwise kept for a 2.0s grace
  *        window so a short Project Undo restoring the track/device with its saved RuntimeID
- *        still commits the edit as stock Cubase does (W-a).
+ *        still commits the edit as stock Cubase does.
  *
  * 0.2 adds whole-preset Undo / Redo for instruments:
  *   5. VstCtrlInternalEffect::restartComponent (0x2077150) / ::loadPreset (0x206C340): a plug-in announcing
@@ -97,15 +97,18 @@
 #include "pluginterfaces/base/ibstream.h"
 #include "pluginterfaces/vst/ivstcomponent.h"
 #include "pluginterfaces/vst/ivsteditcontroller.h"
+#include "vh_logic.h"   // the decision logic (switch detection, timing windows, group merge, caps, opt-out, settings): no Cubase, tested offline
 
 using namespace Steinberg;
 using namespace Steinberg::Vst;
+
+namespace vl = vhlogic;
 
 namespace {
 
 // Verified Cubase Pro 16.0.5.174 build, struct offsets, and vtable slots.
 constexpr const char* kVerifiedBuild      = "16.0.5.174";
-constexpr uint32_t    kVstParamTagBase    = 0x1069; // VstCtrlInternalEffect: tag = paramID + 0x1069
+using vl::kVstParamTagBase;    // VstCtrlInternalEffect: tag = paramID + 0x1069
 
 // Verified vtable slots (16.0.5.174)
 constexpr size_t kVslotQueryInterface     = 0;      // +0x00  FUnknown::queryInterface(iid, &out)
@@ -174,7 +177,7 @@ constexpr int32_t  kSlotKindInsert        = 2;
 constexpr size_t   kOffChannelInserts     = 0x1620; // VSTChannel -> its "Inserts" ASlotFolder (VSTChannel::initialize 0x2C2B990)
 constexpr size_t   kOffDeviceAttrs        = 0x10;   // PDeviceNode -> attribute list holder ("ActionFlags": bit 2 = plug-in editor window open)
 constexpr uint64_t kActionFlagEditorOpen  = 2;
-constexpr uint64_t kScanInsertsEveryMs    = 1000;   // an insert is picked up this fast after its editor opened
+using vl::kScanInsertsEveryMs;  // an insert is picked up this fast after its editor opened
 
 // 0.4 carrier entries (16.0.5.174). Layout of the objects commitKey 0x2CF2A30 builds (lines 0x2CF3312 .. 0x2CF3574).
 constexpr size_t   kCarActionSize         = 0x120;  // GDeviceAction
@@ -187,54 +190,24 @@ constexpr size_t   kOffHistHostIface      = 0x10;   // VstHistoryHost: its IVstH
 constexpr size_t   kVslotHistMakeValue    = 9;      // IVstHistoryHost::makeValueState(&out, &timeSec, &instanceId, &tag, double)
 constexpr size_t   kVslotHistAddState     = 3;      // VstHistoryServiceDefault(+0x10)::addState(&holder) -> index
 constexpr size_t   kVslotEffectFindValue  = 59;     // VstCtrlEffect::findValue(int32 tag) -> Binding::Value*
-constexpr uint64_t kCarrierMaxWaitMs      = 5000;   // a plug-in that keeps announcing for this long is not loading something
-constexpr uint64_t kCarrierMuteMs         = 60000;  // ... and is not asked again for this long
-constexpr uint64_t kCarrierApplyIgnoreMs  = 1500;   // after our own setState: the plug-in's late restart events are echoes
-constexpr size_t   kCarrierMinDeltaBytes  = 512;    // a state change smaller than this is not a load (Kontakt idle noise: 0 - 1 B; a load: tens of KB)
-constexpr uint64_t kSweepEveryMs          = 2000;
-
-constexpr uint32_t kRestartValueOrTitle   = 0x04 | 0x10; // kParamValuesChanged | kParamTitlesChanged
-constexpr uint64_t kSettleMs              = 350;    // quiet time before a rolling snapshot is refreshed
-constexpr uint64_t kSwitchExpiryMs        = 2000;   // a switch trigger that never became an entry is forgotten
-constexpr uint64_t kBurstStartMs          = 300;    // the first tracked edit of a switch must follow its trigger this fast
-constexpr uint64_t kApplyIgnoreMs         = 500;    // for this long after our own restore the plug-in's re-sent restored values (and restart events) are echoes
-constexpr uint64_t kEchoPerMBms           = 500;    // 0.4.1: the echo window of a restore grows with the state size (a big instrument streams longer) ...
-constexpr uint64_t kEchoMaxExtraMs        = 4000;   // ... by at most this much,
-constexpr uint64_t kEchoSlideMs           = 500;    // ... and every echo that is dropped keeps it open this long (while they keep coming) ...
-constexpr uint64_t kEchoMaxMs             = 10000;  // ... but never longer than this after the restore
-constexpr int      kDefaultMinBurstChanges = 2;     // an entry of one commit with at least this many parameter changes of one instrument is a switch even if never announced (setting wholeStateMinParams)
-constexpr size_t kOffValueIface           = 0x10;   // Binding::Value -> IValue subobject
+// Timing windows, thresholds and caps live in vh_logic.h with the logic that uses them.
+using vl::kSettleMs;
+using vl::kDefaultCapStateBytes;
+using vl::kDefaultCapTotalBytes;
+using vl::kCarrierMaxWaitMs;
+using vl::kCarrierMuteMs;
+using vl::kCarrierMinDeltaBytes;
+constexpr size_t kOffValueIface          = 0x10;   // Binding::Value -> IValue subobject
 constexpr size_t kVslotValueGetNorm       = 28;     // +0xE0 IValue::getNormalized() -> float (as the probe reads it)
-constexpr uint64_t kCaptureFailBackoffMs  = 5000;
-constexpr uint64_t kCaptureBigBackoffMs   = 60000;
-constexpr uint64_t kScanEveryMs           = 3000;
-constexpr size_t   kDefaultCapStateBytes  = 8u << 20;   // per state (component + controller)
-constexpr size_t   kDefaultCapTotalBytes  = 128u << 20; // all live states of this mod
 
 constexpr size_t   kMaxRackOutputsToScan  = 256;
 constexpr size_t   kMaxPendingNodesToScan = 4096;
 constexpr size_t   kMaxParentHops         = 16;
 constexpr size_t   kMaxSetFxDepth         = 32;
-constexpr size_t   kMaxDeadStamps         = 256;
-constexpr uint64_t kDeadKeyGraceMs        = 2000;   // Idle grace after 0.3s quiet period before pruning lone dead key (W-a)
 
-struct ValueKey {
-    uint64_t instanceId;
-    int32_t  tag;
-    int32_t  pad;
-};
-static_assert(sizeof(ValueKey) == 16, "ValueKey layout");
-
-inline bool sameKey(const ValueKey& a, const ValueKey& b)
-{
-    return a.instanceId == b.instanceId && a.tag == b.tag;
-}
-
-struct DeadStamp {
-    const void* pd;
-    ValueKey    key;
-    uint64_t    firstDeadMs;
-};
+using vl::ValueKey;
+using vl::sameKey;
+using vl::DeadStamp;
 
 using ShouldTrackFn        = uint8_t   (__fastcall*)(void* dev, void* val);
 using InitFromInstanceIdFn = void      (__fastcall*)(void* change, uint64_t instanceId);
@@ -263,13 +236,13 @@ using CarSetTitleFn        = void      (__fastcall*)(void* action, const char16_
 const CuHost*        g_H                    = nullptr;
 std::atomic<bool>    g_active               { false };
 
-// Per-thread stack of ASynthSlot* currently executing ASynthSlot::setFx (H4 + W2).
+// Per-thread stack of ASynthSlot* currently executing ASynthSlot::setFx.
 thread_local void*   g_setFxSlots[kMaxSetFxDepth]{};
 thread_local size_t  g_setFxDepth           = 0;
 
-// UI-thread-only table tracking when dead pending/staged keys were first observed past quiet period (W-a).
-// Never touched off the UI thread (including CubaysModExit, R2-N2). Stamps for inactive projects stay until
-// those projects become active again and are rescanned; bounded to kMaxDeadStamps (overflow prunes immediately, R2-N3).
+// UI-thread-only table tracking when dead pending/staged keys were first observed past quiet period.
+// Never touched off the UI thread (including CubaysModExit). Stamps for inactive projects stay until
+// those projects become active again and are rescanned; bounded to kMaxDeadStamps (overflow prunes immediately).
 std::vector<DeadStamp> g_deadStamps;
 
 ShouldTrackFn        g_origShouldTrack      = nullptr;
@@ -311,7 +284,7 @@ CarrierApi           g_car;
 bool                 g_carrierOk            = false;     // carrier entries available (any failed prerequisite turns only this part off)
 bool                 g_applying             = false;     // UI thread: inside our own setState (its restart / edit signals are echoes)
 
-// Host executable section ranges for bounded vtable slot validation (D1).
+// Host executable section ranges for bounded vtable slot validation.
 struct CodeRange { uintptr_t begin, end; };
 CodeRange            g_codeRanges[16]{};
 size_t               g_codeRangeCount       = 0;
@@ -402,7 +375,7 @@ inline bool isSlotInSetFx(const void* slot)
     return false;
 }
 
-// Active project's "VST Mixer\Channels" PDeviceNode (matches 0x2CF9B10 lines 103-109, W1).
+// Active project's "VST Mixer\Channels" PDeviceNode (matches 0x2CF9B10 lines 103-109).
 void* activeMixerChannelsNode()
 {
     if (!g_legoComponents) return nullptr;
@@ -413,7 +386,7 @@ void* activeMixerChannelsNode()
     return vcall<void*>(studio, kVslotStudioFindDevice, "VST Mixer\\Channels");
 }
 
-// Cubase's own monotonic clock in seconds (matches 0x2CF96E0 lines 20-23, W-a).
+// Cubase's own monotonic clock in seconds (matches 0x2CF96E0 lines 20-23).
 bool getCubaseClockSec(double& outSec)
 {
     if (!g_legoComponents) return false;
@@ -487,7 +460,7 @@ void* resolveDeviceByInstanceId(uint64_t instanceId)
     return obj;
 }
 
-// True if instanceId resolves to an F11 rack VstCtrlEffect that currently has no active output channel (H2 / C1).
+// True if instanceId resolves to an F11 rack VstCtrlEffect that currently has no active output channel.
 bool isUnboundRackDevice(uint64_t instanceId)
 {
     void* dev = resolveDeviceByInstanceId(instanceId);
@@ -503,7 +476,7 @@ bool isUnboundRackDevice(uint64_t instanceId)
     return findActiveRackOutputChannel(parent) == nullptr;
 }
 
-// Reads the original device instanceId recorded in Vst::History::ValueState for a GDeviceChange (W3).
+// Reads the original device instanceId recorded in Vst::History::ValueState for a GDeviceChange.
 uint64_t lookupValueStateInstanceId(int32_t stateIdx)
 {
     if (stateIdx < 0 || !g_vstHistoryHost) return 0;
@@ -571,8 +544,8 @@ void collectTreeKeys(const void* treeHeadPtr, uint64_t treeSize, std::vector<Val
 }
 
 // Removes a key from all three staged containers: stagedKeys (+0x70, std::set<ValueKey>, 0x30-byte nodes),
-// stagedBefore (+0x50, std::map<ValueKey, float>), and stagedAfter (+0x60, std::map<ValueKey, float>) (C1).
-// Note (R2-D1): g_eraseStagedRange (0x2CEF9F0) is actually DirtyNode's int64-tree _Erase_range (called at
+// stagedBefore (+0x50, std::map<ValueKey, float>), and stagedAfter (+0x60, std::map<ValueKey, float>).
+// Note: g_eraseStagedRange (0x2CEF9F0) is actually DirtyNode's int64-tree _Erase_range (called at
 // 0x2CF3FF2 in 0x2CF3DC0); Cubase never erases a single staged key itself. Reusing it on +0x70 is safe on
 // Cubase 16.0.5.174 because it only touches _Tree_node_base links, calls 0x1A57D40 (commitKey's own +0x70
 // clear) for full-tree erase, or unlinks via 0x16F37A0 and frees via 0x3B9AFFC -> CRT free without reading
@@ -611,49 +584,7 @@ void eraseStagedKey(char* pd, const ValueKey& key)
     }
 }
 
-bool containsKey(const std::vector<ValueKey>& list, const ValueKey& key)
-{
-    for (const auto& k : list) {
-        if (sameKey(k, key))
-            return true;
-    }
-    return false;
-}
-
-void clearDeadStampsForProject(const void* pd)
-{
-    size_t w = 0;
-    for (size_t r = 0; r < g_deadStamps.size(); ++r) {
-        if (g_deadStamps[r].pd != pd)
-            g_deadStamps[w++] = g_deadStamps[r];
-    }
-    g_deadStamps.resize(w);
-}
-
-void removeDeadStamp(const void* pd, const ValueKey& key)
-{
-    size_t w = 0;
-    for (size_t r = 0; r < g_deadStamps.size(); ++r) {
-        if (g_deadStamps[r].pd != pd || !sameKey(g_deadStamps[r].key, key))
-            g_deadStamps[w++] = g_deadStamps[r];
-    }
-    g_deadStamps.resize(w);
-}
-
-// Records first-dead timestamp if absent and returns true once the grace period has elapsed (W-a).
-bool recordAndCheckDeadGrace(const void* pd, const ValueKey& key, uint64_t nowMs)
-{
-    for (const auto& s : g_deadStamps) {
-        if (s.pd == pd && sameKey(s.key, key))
-            return (nowMs - s.firstDeadMs) >= kDeadKeyGraceMs;
-    }
-    if (g_deadStamps.size() >= kMaxDeadStamps)
-        return true; // bounded table overflow: prune immediately
-    g_deadStamps.push_back({ pd, key, nowMs });
-    return false;
-}
-
-// Plain-C SEH wrapper: MSVC /EHsc does not run C++ destructors during Win32 SEH unwinding (H4).
+// Plain-C SEH wrapper: MSVC /EHsc does not run C++ destructors during Win32 SEH unwinding.
 uintptr_t callSynthSetFxGuarded(void* synthSlot, void* params)
 {
     bool pushed = false;
@@ -826,12 +757,7 @@ std::string deviceClassId(void* dev)
 {
     std::wstring w;
     if (!readFString(static_cast<const char*>(dev) + kOffNodeName, w)) return std::string();
-    std::string s;
-    for (wchar_t c : w) {
-        if (c == L'-' || s.size() >= 32) break;
-        s.push_back(static_cast<char>(c < 128 ? c : '?'));
-    }
-    return s;
+    return vl::classIdFromNodeName(w);
 }
 
 std::atomic<size_t> g_liveBytes{ 0 };   // bytes held by all live StateBlobs
@@ -866,36 +792,31 @@ struct Group {
 };
 using GroupPtr = std::shared_ptr<Group>;
 
-struct DevInfo {
+// The scalar part (timings, flags, the echo table) is vl::DevState; what is left here are the stored states and the groups.
+struct DevInfo : vl::DevState {
     BlobPtr  snap;                      // last settled state
     BlobPtr  preBurst;                  // `snap` as it was when the current burst of edits began (before-state of an unannounced switch)
-    uint64_t lastEventMs = 0;
-    uint64_t retryAtMs = 0;
-    uint64_t ignoreUntilMs = 0;         // after our own apply: echoes of the plug-in are not recorded
-    uint64_t applyMs = 0;               // time of our last apply (the echo window slides, but not beyond applyMs + kEchoMaxMs)
-    bool     dirty = true;              // state may differ from snap (snap is stale)
-    bool     failed = false;            // last capture failed / over cap: not retried until the next edit
-    bool     seen = false;              // first-sight log line done
-    bool     echoLogged = false;        // a dropped echo of the last restore was logged
-    size_t   lastBytes = 0;             // size of the last state read (also when it was over the cap)
-    std::unordered_map<uint32_t, float> restored;   // tag -> value right after our last restore (echo test), freed when the window ends
-    bool     swPending = false;         // a preset switch was announced, its entry is not committed yet
-    bool     swStarted = false;         // its burst of tracked edits began
-    bool     inLoad = false;            // Cubase's loadPreset of this device is running: its edits belong to the burst
-    bool     insert = false;            // an insert effect (0.3): known to the table only while its editor is open, or briefly around a loadPreset / restore
-    bool     editorSeen = false;        // insert: the scan found its editor open (the entry is more than a transient loadPreset / restore one)
-    uint64_t swMs = 0;
     BlobPtr  swBefore;
-    uint64_t carMs = 0;                 // 0.4: last restartComponent of a carrier plug-in in the burst that may be a load; 0 = none
-    uint64_t carFirstMs = 0;            // first signal of that burst
-    uint64_t carIgnoreUntilMs = 0;      // after our own apply, or when the plug-in announced for too long: signals are not looked at
     BlobPtr  carBefore;                 // the state the burst started from (fresh snapshot at its first signal); empty = no entry possible
     BlobPtr  carRead;                   // first look at the plug-in's state after the quiet time; the entry is made when a second look, one quiet time later, agrees
-    bool     carNoBeforeLogged = false;
     GroupPtr curGroup;                  // group being filled by the commit that is running now
     std::weak_ptr<Group> latest;        // newest group of this device
     std::string cls;
 };
+
+// The stored state a vl:: decision picked.
+inline BlobPtr beforeOf(vl::BeforeSource src, const DevInfo& d, const BlobPtr& exact = BlobPtr())
+{
+    switch (src) {
+    case vl::BeforeSource::Exact:         return exact;
+    case vl::BeforeSource::Snapshot:      return d.snap;
+    case vl::BeforeSource::SwitchBefore:  return d.swBefore;
+    case vl::BeforeSource::PreBurst:      return d.preBurst;
+    case vl::BeforeSource::CarrierBefore: return d.carBefore;
+    case vl::BeforeSource::None:          break;
+    }
+    return BlobPtr();
+}
 
 std::mutex&                              g_mx         = *new std::mutex;
 std::unordered_map<uint64_t, DevInfo>&   g_devs       = *new std::unordered_map<uint64_t, DevInfo>;
@@ -907,13 +828,12 @@ std::unordered_set<uint64_t>&            g_seenInserts = *new std::unordered_set
 std::atomic<DWORD>                       g_uiThread{ 0 };
 std::atomic<bool>                        g_enabled{ true };         // master switch (settings)
 std::atomic<bool>                        g_insertsEnabled{ true };  // settings: wholePresetUndoInserts (insert effects only)
-std::atomic<int>                         g_minBurst{ kDefaultMinBurstChanges };   // settings: wholeStateMinParams
+std::atomic<int>                         g_minBurst{ vl::kDefaultMinBurstChanges };   // settings: wholeStateMinParams
 bool                                     g_inCommit = false;        // UI thread: inside hkCommitIdle
 bool                                     g_anyPending = false;      // UI thread hint: some device has swPending
 std::vector<std::string>                 g_optOut;                  // lower-case class id substrings (settings)
 std::atomic<bool>                        g_carrierEnabled{ true };  // settings: loadUndo (carrier entries)
 std::vector<std::string>                 g_carrierList;             // lower-case class id substrings of the plug-ins that get carrier entries (settings: loadUndoPlugins)
-const char* const                        kDefaultCarrierPlugins[] = { "5653544e694b37", "5653544e694b38" };   // Kontakt 7, Kontakt 8: class ids "VSTNiK7kontakt 7" / "VSTNiK8kontakt 8" (only 8 measured)
 uint64_t                                 g_lastSweepMs = 0;
 size_t                                   g_capState = kDefaultCapStateBytes;
 size_t                                   g_capTotal = kDefaultCapTotalBytes;
@@ -938,96 +858,37 @@ bool readSetting(const char* key, std::string& out)
     return true;
 }
 
-std::string lowerTrim(std::string s)
-{
-    size_t b = 0, e = s.size();
-    while (b < e && (s[b] == ' ' || s[b] == '\t' || s[b] == '"')) ++b;
-    while (e > b && (s[e - 1] == ' ' || s[e - 1] == '\t' || s[e - 1] == '"' || s[e - 1] == '\r' || s[e - 1] == '\n')) --e;
-    s = s.substr(b, e - b);
-    for (char& c : s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-    return s;
-}
-
-size_t sizeSetting(const char* keyBytes, const char* keyMb, size_t def)
-{
-    std::string v;
-    if (keyBytes && readSetting(keyBytes, v)) {
-        unsigned long long n = std::strtoull(v.c_str(), nullptr, 10);
-        if (n > 0) return static_cast<size_t>(n);
-    }
-    if (keyMb && readSetting(keyMb, v)) {
-        unsigned long long n = std::strtoull(v.c_str(), nullptr, 10);
-        if (n > 0) return static_cast<size_t>(n) << 20;
-    }
-    return def;
-}
+using vl::lowerTrim;
 
 // Settings (Settings > Mods, or settings\vst-history.json): wholePresetUndo (bool), optOutPlugins (class id
 // substrings, comma separated), wholeStateMinParams, capStateMB / capTotalMB, and for tests capStateBytes / capTotalBytes.
 // settingGet reads the file on every call, so this is rate limited (maxAgeMs) and runs on the UI thread.
+// Parsing, defaults and limits are vl::parseSettings; what is left here is the change detection, the log lines and the stores.
 void refreshSettings(uint64_t now, uint64_t maxAgeMs)
 {
-    if (g_settingsReadMs != 0 && now - g_settingsReadMs < maxAgeMs) return;
+    if (!vl::settingsDue(g_settingsReadMs, now, maxAgeMs)) return;
     g_settingsReadMs = now;
-    std::string v;
-    bool en = true;
-    if (readSetting("wholePresetUndo", v)) {
-        std::string t = lowerTrim(v);
-        en = !(t == "false" || t == "0" || t == "off" || t == "no");
-    }
-    bool insEn = true;
-    if (readSetting("wholePresetUndoInserts", v)) {
-        std::string t = lowerTrim(v);
-        insEn = !(t == "false" || t == "0" || t == "off" || t == "no");
-    }
+    vl::Settings s = vl::parseSettings(readSetting);
+    bool en = s.enabled;
+    bool insEn = s.insertsEnabled;
     if (insEn != g_insertsEnabled.load())
         g_H->log(g_H, CU_LOG_INFO, "preset undo: whole-preset Undo for insert effects %s (settings)", insEn ? "on" : "off");
     g_insertsEnabled.store(insEn);
-    std::vector<std::string> opt;
-    if (readSetting("optOutPlugins", v)) {
-        std::string cur;
-        for (char c : v + ",") {
-            if (c == ',' || c == ';' || c == ' ' || c == '\n') {
-                std::string t = lowerTrim(cur);
-                if (!t.empty()) opt.push_back(t);
-                cur.clear();
-            } else cur.push_back(c);
-        }
-    }
-    bool carEn = true;
-    if (readSetting("loadUndo", v)) {
-        std::string t = lowerTrim(v);
-        carEn = !(t == "false" || t == "0" || t == "off" || t == "no");
-    }
+    std::vector<std::string> opt = std::move(s.optOut);
+    bool carEn = s.carrierEnabled;
     if (carEn != g_carrierEnabled.load())
         g_H->log(g_H, CU_LOG_INFO, "preset undo: History entries for plug-in loads %s (settings)", carEn ? "on" : "off");
     g_carrierEnabled.store(carEn);
-    std::vector<std::string> car;
-    if (readSetting("loadUndoPlugins", v)) {        // file only; present = replaces the default list (empty = none)
-        std::string cur;
-        for (char c : v + ",") {
-            if (c == ',' || c == ';' || c == ' ' || c == '\n') {
-                std::string t = lowerTrim(cur);
-                if (!t.empty()) car.push_back(t);
-                cur.clear();
-            } else cur.push_back(c);
-        }
-    } else {
-        for (const char* d : kDefaultCarrierPlugins) car.push_back(d);
-    }
+    std::vector<std::string> car = std::move(s.carrierList);
     if (car != g_carrierList)
         g_H->log(g_H, CU_LOG_INFO, "preset undo: %zu plug-in class id fragment%s get a History entry for loads", car.size(), car.size() == 1 ? "" : "s");
     g_carrierList = std::move(car);
-    int minBurst = kDefaultMinBurstChanges;
-    if (readSetting("wholeStateMinParams", v)) {
-        long n = std::strtol(v.c_str(), nullptr, 10);
-        if (n >= 1 && n <= 64) minBurst = static_cast<int>(n);
-    }
+    int minBurst = s.minBurst;
     if (minBurst != g_minBurst.load())
         g_H->log(g_H, CU_LOG_INFO, "preset undo: an unannounced burst needs %d parameter changes to carry a whole state", minBurst);
     g_minBurst.store(minBurst);
-    size_t cs = sizeSetting("capStateBytes", "capStateMB", kDefaultCapStateBytes);
-    size_t ct = sizeSetting("capTotalBytes", "capTotalMB", kDefaultCapTotalBytes);
+    size_t cs = s.capState;
+    size_t ct = s.capTotal;
     if (cs != g_capState || ct != g_capTotal)
         g_H->log(g_H, CU_LOG_INFO, "preset undo caps: %zu B per state, %zu B total", cs, ct);
     if (en != g_enabled.load())
@@ -1043,25 +904,19 @@ void refreshSettings(uint64_t now, uint64_t maxAgeMs)
 
 bool classOptedOut(const std::string& clsLower)
 {
-    for (const auto& o : g_optOut)
-        if (!o.empty() && clsLower.find(o) != std::string::npos) return true;
-    return false;
+    return vl::classMatchesAny(g_optOut, clsLower);
 }
 
 bool classGetsCarrier(const std::string& clsLower)
 {
-    for (const auto& o : g_carrierList)
-        if (!o.empty() && clsLower.find(o) != std::string::npos) return true;
-    return false;
+    return vl::classMatchesAny(g_carrierList, clsLower);
 }
 
 // Master switch + per-plug-in opt-out for one device (class id taken from the node name).
 bool wholeStateAllowed(void* dev, bool insert = false)
 {
-    if (!g_enabled.load()) return false;
-    if (insert && !g_insertsEnabled.load()) return false;
-    if (g_optOut.empty()) return true;
-    return !classOptedOut(lowerTrim(deviceClassId(dev)));
+    return vl::wholeStateAllowed([] { return g_enabled.load(); }, [] { return g_insertsEnabled.load(); }, insert, g_optOut,
+                                 [dev] { return lowerTrim(deviceClassId(dev)); });
 }
 
 // Frees memory until `need` more bytes fit under the total cap: oldest groups that are "done" first (they fall
@@ -1069,12 +924,11 @@ bool wholeStateAllowed(void* dev, bool insert = false)
 // Only blobs that nobody else shares really free memory, so others are left alone.
 bool makeRoomLocked(size_t need)
 {
-    auto fits = [&] { return g_liveBytes.load() + need <= g_capTotal; };
+    auto fits = [&] { return vl::fitsUnderTotalCap(g_liveBytes.load(), need, g_capTotal); };
     for (size_t i = 0; !fits() && i < g_groups.size(); ++i) {
         Group& g = *g_groups[i];
-        if (g.undone || (!g.before && !g.after)) continue;
-        bool frees = (g.before && g.before.use_count() == 1) || (g.after && g.after.use_count() == 1);
-        if (!frees) continue;
+        if (!vl::groupFreesMemory(g.undone, g.before != nullptr, g.after != nullptr,
+                                  [&g] { return g.before.use_count(); }, [&g] { return g.after.use_count(); })) continue;
         g_H->log(g_H, CU_LOG_INFO, "preset undo: total cap %zu B reached (%zu B live), dropping states of the oldest entry (dev %llx)",
                  g_capTotal, g_liveBytes.load(), static_cast<unsigned long long>(g.devId));
         g.before.reset();
@@ -1082,9 +936,10 @@ bool makeRoomLocked(size_t need)
     }
     while (!fits()) {
         DevInfo* big = nullptr;
+        vl::SnapshotPicker picker;      // (no allocation: this runs under g_mx, as the scan before it did)
         for (auto& kv : g_devs) {
             DevInfo& d = kv.second;
-            if (d.snap && d.snap.use_count() == 1 && (!big || d.snap->bytes() > big->snap->bytes())) big = &d;
+            if (picker.offer(d.snap != nullptr, d.snap ? d.snap.use_count() : 0, [&d] { return d.snap->bytes(); })) big = &d;
         }
         if (!big) break;
         g_H->log(g_H, CU_LOG_INFO, "preset undo: total cap reached, dropping a %zu B snapshot", big->snap->bytes());
@@ -1248,11 +1103,11 @@ BlobPtr captureState(void* dev, uint64_t id, bool* tooBig)
         auto it = g_devs.find(id);
         if (it != g_devs.end()) it->second.lastBytes = total;
     }
-    if (total > g_capState) {
+    if (vl::stateOverPerStateCap(total, g_capState)) {
         if (tooBig) *tooBig = true;
         {   // a real per-state overflow (not a total-cap failure): the next Cubase preset load of this insert does not read it in full
             std::lock_guard<std::mutex> lk(g_mx);
-            if (g_overCapIns.size() > 1024) g_overCapIns.clear();
+            if (vl::overCapTableFull(g_overCapIns.size())) g_overCapIns.clear();
             g_overCapIns[id] = total;
         }
         g_H->log(g_H, CU_LOG_INFO, "preset undo: state of dev %llx is %zu B, over the per-state cap %zu B: no whole-state Undo for it until a later read of it fits the cap",
@@ -1263,7 +1118,7 @@ BlobPtr captureState(void* dev, uint64_t id, bool* tooBig)
         std::lock_guard<std::mutex> lk(g_mx);
         if (!g_overCapIns.empty()) g_overCapIns.erase(id);
     }
-    if (!makeRoom(total + (total >> 3) + 64)) {
+    if (!makeRoom(vl::roomNeeded(total))) {
         if (tooBig) *tooBig = true;
         g_H->log(g_H, CU_LOG_INFO, "preset undo: state of dev %llx (%zu B) does not fit under the total cap %zu B",
                  static_cast<unsigned long long>(id), total, g_capTotal);
@@ -1326,9 +1181,7 @@ void touchDev(uint64_t id)
     std::lock_guard<std::mutex> lk(g_mx);
     auto it = g_devs.find(id);
     if (it == g_devs.end()) return;
-    it->second.lastEventMs = GetTickCount64();
-    it->second.dirty = true;
-    it->second.failed = false;
+    vl::touchDevice(it->second, GetTickCount64());
     it->second.preBurst.reset();
 }
 
@@ -1342,41 +1195,21 @@ bool noteInstrumentEdit(void* dev, void* val)
     uint64_t now = GetTickCount64();
     std::lock_guard<std::mutex> lk(g_mx);
     DevInfo& d = g_devs[id];
-    if (now < d.ignoreUntilMs) {
-        // Only the plug-in's own re-announcement of the restored values is an echo (same value as right after the
-        // restore). Any other edit, in particular the user's, is recorded as normal.
-        if (val && !d.restored.empty()) {
-            uint32_t tag = *reinterpret_cast<const uint32_t*>(static_cast<const char*>(val) + kOffValueTag);
-            auto it = d.restored.find(tag);
-            if (it != d.restored.end()) {
-                float cur = vcall<float>(static_cast<char*>(val) + kOffValueIface, kVslotValueGetNorm);
-                if (std::fabs(cur - it->second) < 1e-5f) {
-                    uint64_t slid = std::max(d.ignoreUntilMs, now + kEchoSlideMs);       // the echo goes on: keep the window open (bounded)
-                    d.ignoreUntilMs = std::min(slid, std::max(d.ignoreUntilMs, d.applyMs + kEchoMaxMs));
-                    if (!d.echoLogged) {
-                        d.echoLogged = true;
-                        g_H->log(g_H, CU_LOG_INFO, "preset undo: dev %llx re-sent restored values after the restore; not recorded in History",
-                                 static_cast<unsigned long long>(id));
-                    }
-                    return false;
-                }
-            }
-        }
-    } else if (!d.restored.empty()) {
-        d.restored.clear();
+    // vl::noteEdit: the echo test (the plug-in's own re-announcement of the restored values is an echo, any other edit is
+    // recorded as normal), the burst start of an announced switch, the before-state of a burst, the stale snapshot.
+    vl::EditNote n = vl::noteEdit(
+        d, now, val != nullptr,
+        [val] { return *reinterpret_cast<const uint32_t*>(static_cast<const char*>(val) + kOffValueTag); },
+        [val] { return vcall<float>(static_cast<char*>(val) + kOffValueIface, kVslotValueGetNorm); },
+        d.snap != nullptr, d.preBurst != nullptr);
+    if (!n.record) {
+        if (n.logEcho)
+            g_H->log(g_H, CU_LOG_INFO, "preset undo: dev %llx re-sent restored values after the restore; not recorded in History",
+                     static_cast<unsigned long long>(id));
+        return false;
     }
-    if (d.swPending && !d.swStarted) {
-        if (d.inLoad || now - d.swMs <= kBurstStartMs) {
-            d.swStarted = true;
-        } else {
-            d.swPending = false;                // the switch changed nothing automatable: it has no entry
-            d.swBefore.reset();
-        }
-    }
-    if (!d.dirty && d.snap && !d.preBurst) d.preBurst = d.snap;   // the state this burst starts from
-    d.lastEventMs = now;
-    d.dirty = true;
-    d.failed = false;
+    if (n.dropSwitchBefore) d.swBefore.reset();
+    if (n.takePreBurst) d.preBurst = d.snap;
     return true;
 }
 
@@ -1390,17 +1223,10 @@ void onSwitchTrigger(uint64_t id, const std::string& cls, const BlobPtr& exact, 
     DevInfo& d = g_devs[id];
     if (insert) d.insert = true;
     if (d.cls.empty()) d.cls = cls;
-    if (!exact && now < d.ignoreUntilMs) return;     // echo of our own apply
-    if (d.swPending && now - d.swMs > kSwitchExpiryMs) { d.swPending = false; d.swBefore.reset(); }
-    if (d.swPending && !exact) return;               // same burst (a plug-in restarting often does not extend it)
-    d.swPending = true;
-    d.swStarted = false;
-    d.inLoad = loading;
-    d.swMs = now;
-    d.swBefore = exact ? exact : ((d.snap && !d.dirty) ? d.snap : BlobPtr());
-    if (!exact && d.preBurst) d.swStarted = true;    // edits first, announcement after: the burst is already running (its before-state is `preBurst`)
-    if (!d.lastEventMs || exact) d.lastEventMs = now;
-    d.dirty = true;
+    vl::TriggerResult r = vl::applySwitchTrigger(d, now, exact != nullptr, loading, d.snap != nullptr, d.preBurst != nullptr);
+    if (r.expired) d.swBefore.reset();
+    if (r.outcome != vl::TriggerOutcome::Armed) return;     // an echo of our own apply, or the same burst
+    d.swBefore = beforeOf(r.before, d, exact);
     g_anyPending = true;
 }
 
@@ -1411,10 +1237,10 @@ void attachToSwitch(void* change)
 {
     if (!change || !onUiThread() || !g_inCommit) return;
     char* c = static_cast<char*>(change);
-    if (*reinterpret_cast<const int32_t*>(c + kOffChangeType) != 1) return;
-    if (*reinterpret_cast<const int32_t*>(c + kOffChangeUndoStateIdx) != -1 ||
-        *reinterpret_cast<const int32_t*>(c + kOffChangeRedoStateIdx) != -1) return;
-    if (*reinterpret_cast<void* const*>(c + kOffChangeChannel) == nullptr) return;
+    if (!vl::isFreshValueChange([c] { return *reinterpret_cast<const int32_t*>(c + kOffChangeType); },
+                                [c] { return *reinterpret_cast<const int32_t*>(c + kOffChangeUndoStateIdx); },
+                                [c] { return *reinterpret_cast<const int32_t*>(c + kOffChangeRedoStateIdx); },
+                                [c] { return *reinterpret_cast<void* const*>(c + kOffChangeChannel) != nullptr; })) return;
     uint64_t devId = *reinterpret_cast<const uint64_t*>(c + kOffChangeInstanceId);
     uint64_t now = GetTickCount64();
     bool needGroup, isInsert;
@@ -1426,7 +1252,7 @@ void attachToSwitch(void* change)
         isInsert = it->second.insert;
     }
     // host-level tags (bypass 0x1002, side-chain 0x100B) are not plug-in state: never part of a group, never counted
-    if (isInsert && *reinterpret_cast<const uint32_t*>(c + kOffChangeTag) < kVstParamTagBase) return;
+    if (vl::isHostLevelInsertTag(isInsert, [c] { return *reinterpret_cast<const uint32_t*>(c + kOffChangeTag); })) return;
     if (needGroup) {        // master switch and opt-out list apply to every path, announced or not
         void* dev = resolveDeviceByInstanceId(devId);
         if (!dev || !wholeStateAllowed(dev, isInsert)) return;
@@ -1448,12 +1274,12 @@ void attachToSwitch(void* change)
         if (!d.curGroup) {
             // Before-state: the exact one of the announced switch, else the snapshot as it was when this burst of edits began
             // (the announcement may come after the edits, or never), else the settled snapshot.
-            bool announced = d.swPending && d.swStarted && now - d.swMs <= kSwitchExpiryMs;
-            BlobPtr before = (announced && d.swBefore) ? d.swBefore : d.preBurst;
-            // the first look of the candidate may have published a half-loaded state as the snapshot: the state before the load is the
-            // candidate's before-state (fresh at the plug-in's announcement), unless the exact one of an announced switch exists
-            if (carBurst && carBefore && !(announced && d.swBefore)) before = carBefore;
-            if (!before && !d.dirty) before = d.snap;
+            bool announced = vl::announcedSwitch(d.swPending, d.swStarted, now, d.swMs);
+            // (vl::pickGroupBefore: the first look of the candidate may have published a half-loaded state as the snapshot: the state
+            // before the load is the candidate's before-state, unless the exact one of an announced switch exists)
+            vl::BeforeSource src = vl::pickGroupBefore(announced, d.swBefore != nullptr, d.preBurst != nullptr, carBurst, carBefore != nullptr,
+                                                       d.dirty, d.snap != nullptr);
+            BlobPtr before = beforeOf(src, d);
             if (!before) return;
             auto g = std::make_shared<Group>();
             g->devId = devId;
@@ -1534,21 +1360,12 @@ bool runWholeState(Group& g, int dir)
             DevInfo& d = it->second;
             d.snap = target;
             d.preBurst.reset();
-            d.dirty = false;
-            d.failed = false;
-            d.swPending = false;
             d.swBefore.reset();
-            d.lastEventMs = GetTickCount64();
-            uint64_t bytes = target->comp.size() + target->ctrl.size();
-            uint64_t echoMs = kApplyIgnoreMs + std::min<uint64_t>(kEchoMaxExtraMs, bytes * kEchoPerMBms / (1u << 20));
-            d.applyMs = d.lastEventMs;
-            d.ignoreUntilMs = d.lastEventMs + echoMs;
-            d.carIgnoreUntilMs = d.lastEventMs + std::max<uint64_t>(kCarrierApplyIgnoreMs, echoMs);
-            d.carMs = 0;
             d.carBefore.reset();
             d.carRead.reset();
-            d.echoLogged = false;
-            d.restored = std::move(restored);
+            // vl::markRestored: clean snapshot, no pending switch, a new echo window (grows with the state size), no load candidate
+            uint64_t bytes = target->comp.size() + target->ctrl.size();
+            vl::markRestored(d, GetTickCount64(), bytes, std::move(restored));
         }
     }
     g_H->log(g_H, CU_LOG_INFO, "preset undo: %s applied whole state of dev %llx (%zu + %zu B) in %.1f ms",
@@ -1598,7 +1415,7 @@ uint64_t handleHistoryStep(void* change, int dir, ChangeStepFn orig)
             auto it = g_changes.find(change);
             if (it != g_changes.end()) {
                 g = it->second;
-                if (g->lastDir != dir || g->calls >= g->members) {
+                if (vl::startsNewPass(g->lastDir, dir, g->calls, g->members)) {
                     g->calls = 0; g->lastDir = dir; startPass = true;
                 }
                 ++g->calls;
@@ -1681,7 +1498,7 @@ void scanDevices(bool withInserts)
         bool isFound = std::find(found.begin(), found.end(), it->first) != found.end() ||
                        std::find(foundInserts.begin(), foundInserts.end(), it->first) != foundInserts.end();
         // an insert entry also lives while a Cubase preset load / a restore of it is still being settled
-        bool busy = d.curGroup || (d.insert && (d.swPending || (d.inLoad && now - d.swMs < 10000) || now < d.ignoreUntilMs));
+        bool busy = vl::deviceEntryBusy(d, d.curGroup != nullptr, now);
         if (!isFound && !busy) {
             if (d.snap && (!d.insert || d.editorSeen))       // transient loadPreset / restore entries of an insert never had a rolling snapshot to report
                 g_H->log(g_H, CU_LOG_INFO, d.insert ? "preset undo: insert dev %llx: editor closed or insert gone, its %zu B snapshot is freed"
@@ -1928,19 +1745,15 @@ void onCarrierTrigger(void* dev, uint64_t id, const std::string& cls, int32_t fl
     auto it = g_devs.find(id);
     if (it == g_devs.end()) return;
     DevInfo& d = it->second;
-    if (now < d.ignoreUntilMs || now < d.carIgnoreUntilMs) {
-        if (now < d.carIgnoreUntilMs && d.applyMs)       // restart events of the restore keep coming: the window stays open (bounded)
-            d.carIgnoreUntilMs = std::min(std::max(d.carIgnoreUntilMs, now + kEchoSlideMs), std::max(d.carIgnoreUntilMs, d.applyMs + kEchoMaxMs));
-        return;
-    }
+    // vl::carrierSignal: ignored inside our own echo window (the window stays open while the restore's restart events keep coming, bounded)
+    vl::CarrierSignal sig = vl::carrierSignal(d, now, d.preBurst != nullptr, d.snap != nullptr);
+    if (sig.ignored) return;
     d.carRead.reset();                                   // the plug-in announced again: what was looked at is no longer settled
-    if (!d.carMs) {
-        d.carBefore = d.preBurst ? d.preBurst : ((d.snap && !d.dirty) ? d.snap : BlobPtr());
-        d.carFirstMs = now;
+    if (sig.started) {
+        d.carBefore = beforeOf(sig.before, d);
         g_H->log(g_H, CU_LOG_INFO, "preset undo: dev %llx announced a possible load (restartComponent 0x%x), before-state %s; its state is read after %llu ms of quiet",
                  static_cast<unsigned long long>(id), static_cast<unsigned>(flags), d.carBefore ? "kept" : "NOT available", static_cast<unsigned long long>(kSettleMs));
     }
-    d.carMs = now;
 }
 
 // The plug-in has been quiet for kSettleMs: read its state; a real change makes the entry.
@@ -1988,7 +1801,7 @@ void carrierFinish(uint64_t id, char* pd)
         auto it = g_devs.find(id);
         if (it != g_devs.end()) { it->second.snap = after; it->second.dirty = false; it->second.failed = false; it->second.preBurst.reset(); }
     }
-    if (delta > -static_cast<long long>(kCarrierMinDeltaBytes) && delta < static_cast<long long>(kCarrierMinDeltaBytes)) {
+    if (vl::carrierDeltaTooSmall(delta)) {
         g_H->log(g_H, CU_LOG_INFO, "preset undo: dev %llx announced a change, its state moved by %lld B only (under %zu): no History entry",
                  static_cast<unsigned long long>(id), delta, kCarrierMinDeltaBytes);
         return;
@@ -1997,8 +1810,9 @@ void carrierFinish(uint64_t id, char* pd)
     // kSettleMs) would otherwise get a carrier entry for its first half and a Cubase entry for the second.
     uint64_t now = GetTickCount64();
     long long sf = firstLook ? static_cast<long long>(firstLook->comp.size() + firstLook->ctrl.size()) : 0;
-    if (!firstLook || sa - sf >= static_cast<long long>(kCarrierMinDeltaBytes) || sf - sa >= static_cast<long long>(kCarrierMinDeltaBytes)) {
-        if (firstLook && now - firstMs > kCarrierMaxWaitMs) {
+    vl::SecondLook look = vl::judgeSecondLook(firstLook != nullptr, sf, sa, now, firstMs);
+    if (look != vl::SecondLook::Agree) {
+        if (look == vl::SecondLook::GiveUp) {
             g_H->log(g_H, CU_LOG_INFO, "preset undo: dev %llx state kept changing for %llu ms: no History entry, ignored for %llu s",
                      static_cast<unsigned long long>(id), static_cast<unsigned long long>(kCarrierMaxWaitMs), static_cast<unsigned long long>(kCarrierMuteMs / 1000));
             std::lock_guard<std::mutex> lk(g_mx);
@@ -2015,7 +1829,7 @@ void carrierFinish(uint64_t id, char* pd)
         if (it != g_devs.end() && !it->second.carMs) {   // (a new announcement while we read would have started its own candidate)
             it->second.carBefore = before;
             it->second.carRead = after;
-            it->second.carFirstMs = firstMs ? firstMs : now;
+            it->second.carFirstMs = vl::carrierFirstMsOnRearm(firstMs, now);
             it->second.carMs = now;
         }
         return;
@@ -2057,16 +1871,16 @@ void resolveCarriers(uint64_t now, char* pd)
         std::lock_guard<std::mutex> lk(g_mx);
         for (auto& kv : g_devs) {
             DevInfo& d = kv.second;
-            if (!d.carMs) continue;
-            bool announcing = now - d.carMs < kSettleMs;
-            if (announcing && now - d.carFirstMs > kCarrierMaxWaitMs) {      // restarts without end: not a load
-                d.carMs = 0; d.carBefore.reset(); d.carRead.reset(); d.carIgnoreUntilMs = now + kCarrierMuteMs;
+            vl::CarrierStep step = vl::stepCarrierCandidate(d, now);
+            if (step == vl::CarrierStep::Idle) continue;
+            if (step == vl::CarrierStep::GaveUp) {      // restarts without end: not a load (carMs cleared and the plug-in muted by the step)
+                d.carBefore.reset(); d.carRead.reset();
                 g_H->log(g_H, CU_LOG_INFO, "preset undo: dev %llx kept announcing for %llu ms: not treated as a load, ignored for %llu s",
                          static_cast<unsigned long long>(kv.first), static_cast<unsigned long long>(kCarrierMaxWaitMs), static_cast<unsigned long long>(kCarrierMuteMs / 1000));
                 continue;
             }
-            if (now - d.carMs > 30000) { d.carMs = 0; d.carBefore.reset(); d.carRead.reset(); continue; }
-            if (!announcing && !ready) ready = kv.first;
+            if (step == vl::CarrierStep::Stale) { d.carBefore.reset(); d.carRead.reset(); continue; }
+            if (step == vl::CarrierStep::Ready && !ready) ready = kv.first;
         }
     }
     if (ready) carrierFinish(ready, pd);
@@ -2138,10 +1952,9 @@ void postCommit(void* tracker)
 
     auto* pd = static_cast<char*>(g_getProjectData ? g_getProjectData(tracker) : nullptr);
     auto historyIdle = [pd]() {
-        return pd &&
-            *reinterpret_cast<void* const*>(pd + kOffProjPendingStruct) == nullptr &&
-            *reinterpret_cast<const uint64_t*>(pd + kOffProjPendingSize) == 0 &&
-            *reinterpret_cast<const uint64_t*>(pd + kOffProjStagedSize) == 0;
+        return pd && vl::historyIdle([pd] { return *reinterpret_cast<void* const*>(pd + kOffProjPendingStruct) != nullptr; },
+                                     [pd] { return *reinterpret_cast<const uint64_t*>(pd + kOffProjPendingSize); },
+                                     [pd] { return *reinterpret_cast<const uint64_t*>(pd + kOffProjStagedSize); });
     };
     bool idle = historyIdle();
 
@@ -2166,7 +1979,7 @@ void postCommit(void* tracker)
         {
             std::lock_guard<std::mutex> lk(g_mx);
             members = g->members;
-            keep = g->announced || members >= g_minBurst.load();
+            keep = vl::groupKept(g->announced, members, [] { return g_minBurst.load(); });
         }
         if (!keep && g->carBurst && g_carrierOk) {
             // Committed while a load candidate waited: this commit is the load's own entry (Kontakt: a load that syncs one parameter, more
@@ -2176,7 +1989,7 @@ void postCommit(void* tracker)
             if (afterEarly && g->before) {
                 long long dl = static_cast<long long>(afterEarly->comp.size() + afterEarly->ctrl.size()) -
                                static_cast<long long>(g->before->comp.size() + g->before->ctrl.size());
-                keep = dl >= static_cast<long long>(kCarrierMinDeltaBytes) || dl <= -static_cast<long long>(kCarrierMinDeltaBytes);
+                keep = !vl::carrierDeltaTooSmall(dl);
             }
         }
         {
@@ -2184,7 +1997,7 @@ void postCommit(void* tracker)
             if (!keep) {
                 // an ordinary edit (a knob): stock value replay, no stored state, no getState; its snapshot is refreshed
                 size_t gone = g->leader ? g_changes.erase(g->leader) : 0;
-                if (gone < static_cast<size_t>(members))        // the leader died mid-commit, or the minimum is above 2: find the others
+                if (vl::leaderEraseNotEnough(gone, members))    // the leader died mid-commit, or the minimum is above 2: find the others
                     for (auto it = g_changes.begin(); it != g_changes.end();) it = (it->second == g) ? g_changes.erase(it) : std::next(it);
                 g_groups.erase(std::remove(g_groups.begin(), g_groups.end(), g), g_groups.end());
                 g->before.reset();
@@ -2226,9 +2039,9 @@ void postCommit(void* tracker)
         std::lock_guard<std::mutex> lk(g_mx);
         for (auto& kv : g_devs) {
             DevInfo& d = kv.second;
-            if (!d.swPending) continue;
-            if (now - d.swMs > kSwitchExpiryMs) { d.swPending = false; d.swBefore.reset(); continue; }
-            if (d.swStarted && idle) { d.swPending = false; d.swBefore.reset(); continue; }
+            vl::PendingStep step = vl::stepPendingSwitch(d, now, idle);
+            if (step == vl::PendingStep::NotPending) continue;
+            if (step != vl::PendingStep::Pending) { d.swBefore.reset(); continue; }   // expired, or its burst was committed
             any = true;
         }
         g_anyPending = any;
@@ -2242,9 +2055,9 @@ void postCommit(void* tracker)
         {
             std::lock_guard<std::mutex> lk(g_mx);
             for (auto& g : g_groups) {
-                if (!g->after || !g->leader || g->undone) continue;
+                if (!vl::mergeCheckApplies(g->after != nullptr, g->leader != nullptr, g->undone)) continue;
                 int cur = *reinterpret_cast<const int32_t*>(static_cast<char*>(g->leader) + kOffChangeRedoStateIdx);
-                if (cur != -1 && cur != g->leaderRedoIdx) merged.push_back(g);
+                if (vl::mergedByCubase(cur, g->leaderRedoIdx)) merged.push_back(g);
             }
         }
         for (auto& g : merged) {
@@ -2274,13 +2087,13 @@ void postCommit(void* tracker)
         for (auto& kv : g_devs) kv.second.preBurst.reset();
     }
 
-    if (now - g_lastPumpMs < 100) return;
+    if (!vl::pumpDue(now, g_lastPumpMs)) return;
     g_lastPumpMs = now;
-    if (now - g_lastSweepMs >= kSweepEveryMs) { g_lastSweepMs = now; sweepGoneDevices("periodic"); }
+    if (vl::sweepDue(now, g_lastSweepMs)) { g_lastSweepMs = now; sweepGoneDevices("periodic"); }
     {
         std::lock_guard<std::mutex> lk(g_mx);
         for (auto& kv : g_devs)
-            if (!kv.second.restored.empty() && now >= kv.second.ignoreUntilMs) kv.second.restored.clear();
+            if (vl::shouldClearRestored(kv.second, now)) kv.second.restored.clear();
     }
     if (!idle) return;      // an edit is waiting for Cubase to commit it: states are not settled
 
@@ -2293,7 +2106,7 @@ void postCommit(void* tracker)
     if (g_carrierOk) resolveCarriers(now, pd);
 
     bool withInserts = g_insertsEnabled.load() && g_insertsOk;
-    if (now - g_lastScanMs >= (withInserts ? kScanInsertsEveryMs : kScanEveryMs)) {
+    if (vl::scanDue(now, g_lastScanMs, withInserts)) {
         g_lastScanMs = now;
         scanDevices(withInserts);
     }
@@ -2303,11 +2116,7 @@ void postCommit(void* tracker)
         std::lock_guard<std::mutex> lk(g_mx);
         for (auto& kv : g_devs) {
             DevInfo& d = kv.second;
-            if (!d.dirty && d.snap) continue;
-            if (d.carMs) continue;                      // a load candidate waits: its read comes first
-            if (d.failed) continue;                     // not retried until the instrument is edited again
-            if (d.lastEventMs != 0 && now - d.lastEventMs < kSettleMs) continue;
-            if (now < d.retryAtMs) continue;
+            if (!vl::snapshotRefreshDue(d, d.snap != nullptr, now)) continue;
             pick = kv.first;
             break;
         }
@@ -2361,7 +2170,7 @@ void postCommit(void* tracker)
         // keep the last good snapshot (it stays marked stale, so no switch uses it as a before-state);
         // an over-cap / non-fitting instrument has no usable snapshot at all
         d.failed = true;
-        d.retryAtMs = now + (big ? kCaptureBigBackoffMs : kCaptureFailBackoffMs);
+        d.retryAtMs = vl::captureRetryAtMs(now, big);
         if (big) d.snap.reset();
     }
 }
@@ -2369,15 +2178,15 @@ void postCommit(void* tracker)
 // Detour 1: MixerHistory::shouldTrack(PDeviceNode* dev, Binding::Value* val)
 uint8_t __fastcall hkShouldTrack(void* dev, void* val)
 {
-    // Always invoke original first so any downstream hook chained behind vst-history sees every call (W2).
+    // Always invoke original first so any downstream hook chained behind vst-history sees every call.
     uint8_t orig = g_origShouldTrack(dev, val);
     if (!g_active.load(std::memory_order_acquire))
         return orig;
 
     // Suppress value notifications strictly on the exact ASynthSlot* currently inside ASynthSlot::setFx
-    // on this thread (W2 + H4). Intentionally overrides both stock-positive decisions (e.g. outgoing
+    // on this thread. Intentionally overrides both stock-positive decisions (e.g. outgoing
     // tag 0x1002/0x100b teardown notifications) and any downstream hook's positive return for that
-    // specific slot only (W-b), preventing default-preset init bursts and outgoing teardown edits
+    // specific slot only, preventing default-preset init bursts and outgoing teardown edits
     // without affecting any other synth slot (e.g. during modal dialogs) or insert effects.
     if (g_setFxDepth > 0 && dev && val && isTypeOf(dev, "VstCtrlEffect")) {
         void* parent = vcall<void*>(dev, kVslotGetParent);
@@ -2390,7 +2199,7 @@ uint8_t __fastcall hkShouldTrack(void* dev, void* val)
         // preset load / restore): note the edit (before-state, settle time) and drop echoes of our own restore, exactly as
         // for instruments. Everything else keeps Cubase's answer.
         if (dev && val && onUiThread() && g_enabled.load(std::memory_order_relaxed) && g_insertsEnabled.load(std::memory_order_relaxed) &&
-            *reinterpret_cast<const uint32_t*>(static_cast<const char*>(val) + kOffValueTag) >= kVstParamTagBase && isTypeOf(dev, "VstCtrlInternalEffect")) {
+            vl::isPlugInParamTag(*reinterpret_cast<const uint32_t*>(static_cast<const char*>(val) + kOffValueTag)) && isTypeOf(dev, "VstCtrlInternalEffect")) {
             bool known;
             {
                 std::lock_guard<std::mutex> lk(g_mx);
@@ -2414,7 +2223,7 @@ uint8_t __fastcall hkShouldTrack(void* dev, void* val)
     if (!vcall<uint8_t>(val, kVslotIsAutomatable))
         return 0;
     uint32_t tag = *reinterpret_cast<const uint32_t*>(static_cast<const char*>(val) + kOffValueTag);
-    if (tag < kVstParamTagBase)
+    if (!vl::isPlugInParamTag(tag))
         return 0;
 
     void* parent = vcall<void*>(dev, kVslotGetParent);
@@ -2426,7 +2235,7 @@ uint8_t __fastcall hkShouldTrack(void* dev, void* val)
         return 0;
 
     // Track instrument (Instrument / Drum / Sampler track; all inherit VstInstrumentChannel).
-    // Keep Cubase's own project-mixer rule: channel must live under active "VST Mixer\Channels" (W1).
+    // Keep Cubase's own project-mixer rule: channel must live under active "VST Mixer\Channels".
     if (isTypeOf(gp, "VstInstrumentChannel")) {
         void* channelsNode = activeMixerChannelsNode();
         if (channelsNode && isUnderNode(gp, channelsNode))
@@ -2460,7 +2269,7 @@ void __fastcall initFromInstanceIdFixups(void* change, uint64_t instanceId)
     // Case A (applies to all restored value changes, including insert effects and rack instruments):
     // channel restored with saved RuntimeID via MixerChannelListener::slot 2 (0x2CF83C0).
     // orig overwrote change->instanceId (+0x30) with chanId; restore the original device id from
-    // Cubase's own ValueState (+0x148) so coalescing and formatName keep targeting the device (W3).
+    // Cubase's own ValueState (+0x148) so coalescing and formatName keep targeting the device.
     if (chanPtr != nullptr) {
         int32_t undoStateIdx = *reinterpret_cast<const int32_t*>(base + kOffChangeUndoStateIdx);
         if (undoStateIdx >= 0) {
@@ -2523,10 +2332,10 @@ uintptr_t __fastcall hkSynthSetFx(void* synthSlot, void* params)
 // Cleans both pending (projData+0x00) and staged (projData+0x70/+0x50/+0x60) sets across all
 // mixer devices after Cubase's 0.3s quiet period:
 //   - Unbound F11 rack synth keys are pruned immediately so commitKey never produces invisible
-//     ghost changes or ghost actions (H2 + C1).
+//     ghost changes or ghost actions.
 //   - Dead keys (resolveValueKey == nullptr) are pruned immediately on demand whenever another
-//     live key is ready to commit (H1 + C1), and otherwise kept for a 2.0s grace window so short
-//     Project Undo restores still commit as stock Cubase does (W-a).
+//     live key is ready to commit, and otherwise kept for a 2.0s grace window so short
+//     Project Undo restores still commit as stock Cubase does.
 void __fastcall hkCommitIdle(void* tracker)
 {
     // 0.2: this is the UI thread; everything Cubase creates below (commitKey, GDeviceChange::initFromInstanceId)
@@ -2543,13 +2352,13 @@ void __fastcall hkCommitIdle(void* tracker)
 
             if (pendingSz == 0 && stagedSz == 0) {
                 if (!g_deadStamps.empty())
-                    clearDeadStampsForProject(pd);
+                    vl::clearDeadStampsForProject(g_deadStamps, pd);
             } else {
                 // Match 0x2CF96E0 line 26: do not touch pending/staged before Cubase's 0.3s quiet period.
                 double nowSec = 0.0;
                 double lastChange = *reinterpret_cast<const double*>(pd + kOffProjLastChangeSec);
                 double quietThresh = *reinterpret_cast<const double*>(static_cast<const char*>(tracker) + kOffTrackerQuietSec);
-                if (getCubaseClockSec(nowSec) && (nowSec - lastChange > quietThresh)) {
+                if (getCubaseClockSec(nowSec) && vl::quietPeriodElapsed(nowSec, lastChange, quietThresh)) {
                     std::vector<ValueKey> pendingKeys;
                     std::vector<ValueKey> stagedKeys;
                     if (pendingSz > 0) {
@@ -2594,15 +2403,8 @@ void __fastcall hkCommitIdle(void* tracker)
                     }
 
                     // Drop dead-stamps for this project whose keys came back (e.g. Project Undo) or disappeared.
-                    if (!g_deadStamps.empty()) {
-                        size_t w = 0;
-                        for (size_t r = 0; r < g_deadStamps.size(); ++r) {
-                            const auto& s = g_deadStamps[r];
-                            if (s.pd != pd || containsKey(deadPending, s.key) || containsKey(deadStaged, s.key))
-                                g_deadStamps[w++] = s;
-                        }
-                        g_deadStamps.resize(w);
-                    }
+                    if (!g_deadStamps.empty())
+                        vl::dropReturnedDeadStamps(g_deadStamps, pd, deadPending, deadStaged);
 
                     // 1. Unbound rack keys always prune immediately (their VstCtrlEffect is alive, so
                     //    g_origCommitIdle / commitKey would otherwise create invisible ghost actions).
@@ -2612,41 +2414,41 @@ void __fastcall hkCommitIdle(void* tracker)
                         eraseStagedKey(pd, k);
 
                     // 2. Dead keys prune immediately on demand if any live key is ready to commit,
-                    //    or after kDeadKeyGraceMs when idle (W-a).
-                    bool demandPrune = hasLivePendingReady || (editingCount == 0 && !liveStaged.empty());
+                    //    or after kDeadKeyGraceMs when idle.
+                    bool demandPrune = vl::demandPrune(hasLivePendingReady, editingCount, !liveStaged.empty());
                     if (!deadPending.empty() || !deadStaged.empty()) {
                         uint64_t nowMs = GetTickCount64();
                         std::vector<ValueKey> deadToErasePending;
                         std::vector<ValueKey> deadToEraseStaged;
 
                         for (const auto& k : deadPending) {
-                            bool expired = recordAndCheckDeadGrace(pd, k, nowMs);
-                            if (demandPrune || expired)
+                            bool expired = vl::recordAndCheckDeadGrace(g_deadStamps, pd, k, nowMs);
+                            if (vl::pruneDeadKeyNow(demandPrune, expired))
                                 deadToErasePending.push_back(k);
                         }
                         for (const auto& k : deadStaged) {
-                            bool expired = recordAndCheckDeadGrace(pd, k, nowMs);
-                            if (demandPrune || expired)
+                            bool expired = vl::recordAndCheckDeadGrace(g_deadStamps, pd, k, nowMs);
+                            if (vl::pruneDeadKeyNow(demandPrune, expired))
                                 deadToEraseStaged.push_back(k);
                         }
 
                         for (const auto& k : deadToErasePending) {
                             g_erasePendingKey(pd + kOffProjPendingHead, &k);
-                            removeDeadStamp(pd, k);
+                            vl::removeDeadStamp(g_deadStamps, pd, k);
                         }
                         for (const auto& k : deadToEraseStaged) {
                             eraseStagedKey(pd, k);
-                            removeDeadStamp(pd, k);
+                            vl::removeDeadStamp(g_deadStamps, pd, k);
                         }
                     }
 
                     // 3. If pending is now empty and live, bound keys remain in staged (e.g. a dead/unbound
                     //    pending key was pruned while live keys were already staged), flush staged via
                     //    Cubase's own commitKey (0x2CF2A30 skips moving absent pending key and commits the
-                    //    cleaned staged set). If staged was emptied by pruning, do nothing (C1).
+                    //    cleaned staged set). If staged was emptied by pruning, do nothing.
                     if (g_commitKey && !liveStaged.empty() &&
-                        *reinterpret_cast<const uint64_t*>(pd + kOffProjPendingSize) == 0 &&
-                        *reinterpret_cast<const uint64_t*>(pd + kOffProjStagedSize) > 0) {
+                        vl::shouldFlushStaged([pd] { return *reinterpret_cast<const uint64_t*>(pd + kOffProjPendingSize); },
+                                              [pd] { return *reinterpret_cast<const uint64_t*>(pd + kOffProjStagedSize); })) {
                         g_commitKey(tracker, &liveStaged[0]);
                     }
                 }
@@ -2694,7 +2496,7 @@ void __fastcall hkFormatName(void* change)
 // (the entry that follows this burst takes the rolling snapshot as its "before").
 int32_t __fastcall hkRestartComponent(void* handler, int32_t flags)
 {
-    if (g_active.load(std::memory_order_acquire) && handler && (static_cast<uint32_t>(flags) & kRestartValueOrTitle) &&
+    if (g_active.load(std::memory_order_acquire) && handler && vl::restartAnnouncesSwitch(flags) &&
         onUiThread() && g_setFxDepth == 0) {
         void* dev = static_cast<char*>(handler) - kOffEffectHandler;
         InstKind kind = classifyDevice(dev);
@@ -2730,11 +2532,11 @@ uint64_t __fastcall hkLoadPreset(void* effect, void* stream, void* name, void* a
             {   // an instrument whose state was over the cap is not read in full again on every load
                 std::lock_guard<std::mutex> lk(g_mx);
                 auto it = g_devs.find(id);
-                overCap = it != g_devs.end() && it->second.lastBytes > g_capState;
                 auto oc = g_overCapIns.find(id);
+                overCap = vl::overCapAtLoad(it != g_devs.end(), it != g_devs.end() ? it->second.lastBytes : size_t(0),
+                                            oc != g_overCapIns.end(), oc != g_overCapIns.end() ? oc->second : size_t(0), g_capState);
                 if (oc != g_overCapIns.end()) {
                     // skipped once, then forgotten: the next load of this insert reads it again, so one that is small again carries a state
-                    if (!overCap) overCap = oc->second > g_capState;
                     g_overCapIns.erase(oc);
                 }
             }
@@ -2756,7 +2558,7 @@ uint64_t __fastcall hkLoadPreset(void* effect, void* stream, void* name, void* a
             uint64_t now = GetTickCount64();
             std::lock_guard<std::mutex> lk(g_mx);
             auto it = g_devs.find(id);
-            if (it != g_devs.end()) { it->second.inLoad = false; it->second.swMs = now; it->second.lastEventMs = now; it->second.dirty = true; }
+            if (it != g_devs.end()) vl::loadPresetDone(it->second, now);
         }
     } done{ id };
     return g_origLoadPreset(effect, stream, name, a4, a5);
@@ -2909,8 +2711,8 @@ extern "C" CU_EXPORT int CubaysModMain(const CuHost* host)
                      missing.empty() ? "none" : missing.c_str(), vtOk ? "ok" : "NOT ok", editorOk ? "ok" : "NOT found");
     }
 
-    // Bounded startup validation of key named host class vtable slots (D1; dynamic runtime calls on
-    // arbitrary PDeviceNode / Binding::Value / FNode subclasses rely on the pinned build's base ABI, D-c).
+    // Bounded startup validation of key named host class vtable slots (dynamic runtime calls on
+    // arbitrary PDeviceNode / Binding::Value / FNode subclasses rely on the pinned build's base ABI).
     const void* vtEffect   = host->vtable(".?AVVstCtrlEffect@Steinberg@@", 0);
     const void* vtSynth    = host->vtable(".?AVASynthSlot@Steinberg@@", 0);
     const void* vtFolder   = host->vtable(".?AVASlotFolder@Steinberg@@", 0);
@@ -2969,7 +2771,7 @@ extern "C" CU_EXPORT int CubaysModMain(const CuHost* host)
 
     // All preconditions passed; install detours. g_active stays false until all 9 succeed,
     // so if an OS/MinHook error occurs mid-install, any earlier detour is a pure pass-through
-    // (CuHost does not expose unhook/transactional hook rollback; see D3).
+    // (CuHost does not expose unhook/transactional hook rollback).
     if (host->hookSymbol(host, "MixerHistory::shouldTrack",
                          reinterpret_cast<void*>(&hkShouldTrack),
                          reinterpret_cast<void**>(&g_origShouldTrack)) != 0) {
@@ -3030,5 +2832,5 @@ extern "C" CU_EXPORT int CubaysModMain(const CuHost* host)
 extern "C" CU_EXPORT void CubaysModExit(void)
 {
     g_active.store(false, std::memory_order_release);
-    // Leave g_deadStamps untouched so it stays strictly UI-thread only (R2-N2; hotReload is false).
+    // Leave g_deadStamps untouched so it stays strictly UI-thread only (hotReload is false).
 }

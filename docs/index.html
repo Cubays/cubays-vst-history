@@ -1,0 +1,554 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>VST History - undo knob turns and whole presets</title>
+<meta name="description" content="VST History brings VST instrument edits back into Cubase's MixConsole History and makes Undo of a preset switch restore the whole preset, name included.">
+<meta property="og:title" content="VST History - undo knob turns and whole presets">
+<meta property="og:description" content="Instrument edits in MixConsole History again, and Undo of a preset switch that brings the whole preset back, for instruments and insert effects.">
+<meta property="og:image" content="https://cubays.github.io/cubays-vst-history/media/preset-poster.webp">
+<meta property="og:url" content="https://cubays.github.io/cubays-vst-history/">
+<style>
+:root{
+  --bg:#111316; --panel:#181b1f; --panel2:#1f2328; --line:#2c3238; --text:#e8eaed; --muted:#9aa3ad;
+  --accent:#f0a63a; --accent-ink:#1a1306; --good:#7cc7a0;
+  --maxw:1080px; --r:10px;
+  --font:system-ui,-apple-system,"Segoe UI",Roboto,"Helvetica Neue","Noto Sans","PingFang SC","Microsoft YaHei",sans-serif;
+  --mono:ui-monospace,SFMono-Regular,Consolas,"Liberation Mono",monospace;
+}
+*{box-sizing:border-box}
+html{scroll-behavior:smooth;-webkit-text-size-adjust:100%}
+body{margin:0;background:var(--bg);color:var(--text);font:16px/1.55 var(--font)}
+a{color:var(--accent);text-underline-offset:3px}
+a:hover{text-decoration-thickness:2px}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.wrap{max-width:var(--maxw);margin:0 auto;padding:0 20px}
+
+/* top bar */
+.top{position:sticky;top:0;z-index:20;background:rgba(17,19,22,.92);backdrop-filter:blur(6px);border-bottom:1px solid var(--line)}
+.top .wrap{display:flex;align-items:center;gap:14px;height:52px}
+.brand{font-weight:700;letter-spacing:.01em;color:var(--text);text-decoration:none}
+.ver{font:12px var(--mono);color:var(--muted);border:1px solid var(--line);border-radius:99px;padding:2px 8px}
+.spacer{flex:1}
+.toplink{font-size:14px;color:var(--muted);text-decoration:none}
+.toplink:hover{color:var(--text)}
+
+/* hero */
+.hero{padding:44px 0 36px}
+.hero .wrap{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.25fr);gap:36px;align-items:center}
+h1{font-size:clamp(30px,4.6vw,46px);line-height:1.12;margin:0 0 14px;letter-spacing:-.01em}
+h1,h2{text-wrap:balance}
+.lead{font-size:18px;color:#cfd4da;margin:0 0 22px}
+.cta{display:flex;flex-wrap:wrap;gap:10px;align-items:center}
+.btn{display:inline-block;background:var(--accent);color:var(--accent-ink);font-weight:650;text-decoration:none;padding:11px 18px;border-radius:8px;border:0}
+.btn:hover{filter:brightness(1.08)}
+.btn.ghost{background:transparent;color:var(--text);border:1px solid var(--line)}
+.btn.ghost:hover{border-color:var(--muted)}
+.chips{display:flex;flex-wrap:wrap;gap:8px;margin:18px 0 0}
+.chip{font:12.5px var(--mono);color:var(--muted);border:1px solid var(--line);border-radius:6px;padding:3px 8px;white-space:nowrap}
+.chip.key{color:var(--text);background:var(--panel2)}
+
+/* demo player */
+.demo{margin:0;background:var(--panel);border:1px solid var(--line);border-radius:var(--r);overflow:hidden}
+.frame{position:relative;background:#0c0d0f;aspect-ratio:900/514}
+.frame video{display:block;width:100%;height:100%;object-fit:contain}
+.bigplay{position:absolute;inset:0;margin:auto;width:64px;height:64px;border-radius:50%;border:0;background:rgba(240,166,58,.94);color:var(--accent-ink);cursor:pointer;display:none;place-items:center}
+.demo.paused .bigplay{display:grid}
+.bigplay svg{width:26px;height:26px;margin-left:3px}
+.bar{display:flex;align-items:center;gap:10px;padding:8px 12px;border-top:1px solid var(--line)}
+.pp{width:32px;height:32px;border-radius:6px;border:1px solid var(--line);background:var(--panel2);color:var(--text);cursor:pointer;display:grid;place-items:center;flex:none}
+.pp svg{width:14px;height:14px}
+.pp .i-pause{display:none}
+.demo:not(.paused) .pp .i-play{display:none}
+.demo:not(.paused) .pp .i-pause{display:block}
+.scrub{flex:1;min-width:0;accent-color:var(--accent);height:24px;margin:0}
+.time{font:12px var(--mono);color:var(--muted);min-width:70px;text-align:right}
+.cues{list-style:none;margin:0;padding:6px 10px 12px;display:grid;gap:2px}
+.cues button{width:100%;display:flex;gap:10px;align-items:baseline;text-align:left;background:transparent;border:0;border-left:3px solid transparent;color:var(--muted);padding:5px 8px;font:14px/1.4 var(--font);cursor:pointer;border-radius:0 6px 6px 0}
+.cues button b{font:600 12px var(--mono);color:var(--muted);min-width:1.4em}
+.cues button:hover{color:var(--text)}
+.cues button.on{color:var(--text);background:var(--panel2);border-left-color:var(--accent)}
+.cues button.on b{color:var(--accent)}
+.cap{font-size:13.5px;color:var(--muted);margin:8px 2px 0}
+
+/* sections */
+section{padding:58px 0;border-top:1px solid var(--line)}
+.kicker{font:600 12px var(--mono);letter-spacing:.08em;text-transform:uppercase;color:var(--accent);margin:0 0 8px}
+h2{font-size:clamp(24px,3.2vw,32px);line-height:1.18;margin:0 0 12px;letter-spacing:-.005em}
+h3{font-size:18px;margin:0 0 8px}
+p{margin:0 0 12px}
+.sub{color:var(--muted);max-width:60ch}
+.split{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.3fr);gap:36px;align-items:start}
+.split.flip{grid-template-columns:minmax(0,1.3fr) minmax(0,1fr)}
+.split.flip .text{order:2}
+.text p{max-width:56ch}
+
+/* steps */
+.steps{list-style:none;margin:18px 0 0;padding:0;display:grid;gap:14px;counter-reset:s}
+.steps li{display:grid;grid-template-columns:34px 1fr;gap:12px;counter-increment:s}
+.steps li::before{content:counter(s);width:30px;height:30px;border-radius:50%;border:1px solid var(--accent);color:var(--accent);display:grid;place-items:center;font:600 14px var(--mono)}
+.steps strong{display:block}
+.steps span{color:var(--muted);font-size:15px}
+kbd,.path{font:13px var(--mono);background:var(--panel2);border:1px solid var(--line);border-radius:5px;padding:1px 6px;white-space:nowrap}
+.menu-card{margin:0;background:var(--panel);border:1px solid var(--line);border-radius:var(--r);padding:12px;justify-self:start}
+.menu-card img{display:block;width:100%;max-width:380px;height:auto;border-radius:6px}
+
+/* gesture tabs */
+.tabs{display:flex;flex-wrap:wrap;gap:8px;margin:0 0 16px}
+.tabs button{background:var(--panel);border:1px solid var(--line);color:var(--muted);border-radius:8px;padding:8px 14px;font:600 14px var(--font);cursor:pointer;text-align:left}
+.tabs button[aria-selected="true"]{background:var(--panel2);color:var(--text);border-color:var(--accent)}
+.gesture-text{min-height:5.6em;margin-bottom:12px}
+.gesture-text p{max-width:62ch}
+
+/* before / after */
+.ba{position:relative;border:1px solid var(--line);border-radius:var(--r);overflow:hidden;background:#0c0d0f;touch-action:pan-y}
+.ba img{display:block;width:100%;height:auto}
+.ba .after{position:absolute;inset:0;clip-path:inset(0 0 0 var(--pos,50%))}
+.ba .tag{position:absolute;top:10px;font:600 12px var(--mono);padding:3px 9px;border-radius:5px;background:rgba(10,11,13,.82);color:var(--text);border:1px solid var(--line)}
+.ba .tag.l{left:10px}.ba .tag.r{right:10px;border-color:var(--accent);color:var(--accent)}
+.ba .handle{position:absolute;top:0;bottom:0;left:var(--pos,50%);width:2px;background:var(--accent);transform:translateX(-1px);pointer-events:none}
+.ba .handle::after{content:"";position:absolute;top:50%;left:50%;width:34px;height:34px;margin:-17px 0 0 -17px;border-radius:50%;background:var(--accent);box-shadow:0 0 0 4px rgba(17,19,22,.7)}
+.ba input[type=range]{position:absolute;inset:0;width:100%;height:100%;opacity:0;cursor:ew-resize;margin:0}
+.ba:focus-within .handle::after{outline:2px solid #fff}
+.ba-btns{display:flex;gap:8px;margin-top:10px}
+.ba-btns button{flex:1;background:var(--panel);border:1px solid var(--line);color:var(--text);border-radius:8px;padding:9px;font:600 14px var(--font);cursor:pointer}
+.ba-btns button[aria-pressed="true"]{border-color:var(--accent);background:var(--panel2)}
+
+/* also handy */
+.handy{display:grid;grid-template-columns:1fr 1fr;gap:28px}
+.handy .block h3{margin-top:14px}
+.handy .block p{color:#cfd4da}
+
+/* table */
+.tbl{width:100%;border-collapse:collapse;font-size:15px;margin:8px 0 18px}
+.tbl th,.tbl td{text-align:left;padding:9px 10px;border-bottom:1px solid var(--line);vertical-align:top}
+.tbl th{font:600 12px var(--mono);color:var(--muted);text-transform:uppercase;letter-spacing:.05em}
+.tbl td:first-child{white-space:nowrap}
+.tbl .def{font-family:var(--mono);color:var(--muted);white-space:nowrap}
+ul.nots{margin:0 0 6px;padding-left:20px;color:#cfd4da}
+ul.nots li{margin:5px 0}
+
+/* get it */
+.get{text-align:center;padding:64px 0}
+.get .cta{justify-content:center;margin-top:18px}
+.req{color:var(--muted);font-size:14.5px;margin-top:16px}
+
+details{border:1px solid var(--line);border-radius:var(--r);background:var(--panel);padding:2px 16px;margin-top:8px}
+summary{cursor:pointer;padding:12px 0;color:var(--muted);font-weight:600}
+details p{color:var(--muted);font-size:14.5px}
+footer{border-top:1px solid var(--line);padding:26px 0 40px;color:var(--muted);font-size:13.5px}
+footer p{max-width:80ch}
+
+/* vst-history additions */
+.ba .tag{top:auto;bottom:10px}
+.handy{column-gap:28px;row-gap:0;grid-template-rows:auto auto auto auto}
+.handy .block{display:grid;grid-template-rows:subgrid;grid-row:span 4;min-width:0;align-content:start}
+.menu-card.wide img{max-width:512px}
+.note-frame{min-height:200px;align-self:stretch;background:#0c0d0f;border:1px solid var(--line);border-radius:var(--r);display:grid;place-content:center;gap:10px;padding:18px;text-align:center}
+.note-frame .entry{font:600 clamp(15px,2.2vw,22px) var(--mono);color:var(--text);background:var(--panel2);border:1px solid var(--line);border-radius:8px;padding:12px 16px;overflow-wrap:anywhere}
+.note-frame .entry em{font-style:normal;color:var(--accent)}
+.note-frame .cap{margin:0}
+code{font:13px var(--mono);background:var(--panel2);border:1px solid var(--line);border-radius:5px;padding:1px 6px;overflow-wrap:anywhere}
+
+@media (max-width:820px){
+  .handy .block:first-child{margin-bottom:32px}
+  .hero .wrap,.split,.split.flip,.handy{grid-template-columns:minmax(0,1fr)}
+  .hero .wrap{gap:24px}
+  .split .media,.split.flip .media{order:-1}
+  .split.flip .text{order:0}
+  .menu-card{justify-self:stretch}
+  section{padding:44px 0}
+  .top .wrap{gap:10px}
+  .toplink.hide-s{display:none}
+  .tbl td:first-child{white-space:normal}
+  .chip,kbd,.path{white-space:normal}
+  .tbl{font-size:14px}
+  .tbl th,.tbl td{padding:8px 6px}
+}
+@media (prefers-reduced-motion:reduce){
+  html{scroll-behavior:auto}
+  *{transition:none!important;animation:none!important}
+}
+</style>
+</head>
+<body>
+
+<header class="top">
+  <div class="wrap">
+    <a class="brand" href="#top">VST History</a><span class="ver">1.0.0</span>
+    <span class="spacer"></span>
+    <a class="toplink hide-s" href="https://github.com/Cubays/cubays-vst-history#readme">README</a>
+  </div>
+</header>
+
+<main id="top">
+
+<!-- 1. hero -->
+<div class="hero">
+  <div class="wrap">
+    <div>
+      <h1>Undo knob turns and whole presets.</h1>
+      <p class="lead">
+        VST History puts the edits you make in a VST instrument's window back into MixConsole History. Undo a preset switch and the whole preset returns, preset name and routings included, not only the parameter values.
+      </p>
+      <div class="cta">
+        <a class="btn" href="#switch-on">How to switch it on</a>
+        <a class="btn ghost" href="#get">Get VST History</a>
+      </div>
+      <div class="chips" aria-hidden="false">
+        <span class="chip">Cubase 16.0.5</span><span class="chip">Cubays mod</span><span class="chip">Instruments and insert effects</span>
+      </div>
+    </div>
+    <figure class="demo paused" data-clip="preset" id="hero-demo">
+          <div class="frame">
+            <video muted loop playsinline preload="metadata" poster="media/preset-poster.webp" aria-label="Recording of a Cubase instrument window beside MixConsole History: a click on the next-preset arrow loads another preset and adds one History entry; Undo brings the first preset back with its name."><source src="media/preset.mp4" type="video/mp4"></video>
+            <button class="bigplay" type="button" aria-label="Play"><svg viewBox="0 0 24 24"><path fill="currentColor" d="M7 4.5v15l13-7.5z"/></svg></button>
+          </div>
+        </figure>
+  </div>
+</div>
+
+<!-- 2. switch it on -->
+<section id="switch-on">
+  <div class="wrap split">
+    <div class="text">
+      <p class="kicker">1 · Switch it on</p>
+      <h2>Install, restart, try it</h2>
+      <p class="sub">Needs Cubase 16.0.5 (build 16.0.5.174, the only supported build), a licensed copy, and Cubays.</p>
+      <ol class="steps">
+        <li><div>
+          <strong>Install the zip</strong>
+          <span>Open <span class="path">Settings &gt; Mods</span> and install the VST History release zip (or unpack it into the Cubays mods folder).</span>
+        </div></li>
+        <li><div>
+          <strong>Restart Cubase</strong>
+          <span>VST History patches Cubase code, so it takes effect at the next start, also when you disable or update it.</span>
+        </div></li>
+        <li><div>
+          <strong>Try it</strong>
+          <span>Add an instrument, turn a knob in its window, open MixConsole History and look for the entry. Undo puts the value back.</span>
+        </div></li>
+      </ol>
+    </div>
+    <figure class="media menu-card wide">
+      <img src="media/settings-card.webp" width="512" height="338" loading="lazy" alt="The VST History card in Cubase's Settings, Mods page: version 1.0.0, its power switch, and its settings with whole-preset Undo for preset switches switched on.">
+      <figcaption class="cap">The VST History card in <span class="path">Settings &gt; Mods</span> once it is running, with its settings.</figcaption>
+    </figure>
+  </div>
+</section>
+
+<!-- 3. gestures -->
+<section id="gestures">
+  <div class="wrap">
+    <p class="kicker">2–4 · The main gestures</p>
+    <h2>Edit, switch, step back</h2>
+    <p class="sub">Since Cubase 13, changes made in an instrument's window no longer show up in MixConsole History. VST History brings them back for Instrument, Drum and Sampler tracks and for the instruments in the F11 VST Instruments rack.</p>
+    <div class="tabs" role="tablist" aria-label="Gestures" style="margin-top:18px">
+      <button type="button" role="tab" id="tab-knob" aria-selected="true" data-clip="knob">2 · Turn a knob</button>
+      <button type="button" role="tab" id="tab-preset" aria-selected="false" data-clip="preset">3 · Switch a preset</button>
+      <button type="button" role="tab" id="tab-jump" aria-selected="false" data-clip="jump">4 · Jump back</button>
+    </div>
+    <div class="split" role="tabpanel" aria-live="polite">
+      <div class="text">
+        <div class="gesture-text" data-for="knob">
+          <h3>Turn a knob</h3>
+          <p>Turn a knob in the instrument's window. MixConsole History gets an entry named <code>Instrument / Parameter</code>, and Undo puts the value back. Edits to one parameter within 10 seconds of each other merge into one entry, as in stock Cubase.</p>
+          <div class="chips"><span class="chip key">instrument window</span><span class="chip key">drag a knob</span><span class="chip">MixConsole History</span></div>
+        </div>
+        <div class="gesture-text" data-for="preset" hidden>
+          <h3>Switch a preset</h3>
+          <p>A preset switch changes dozens of parameters, and things that are not parameters: the preset name, wavetables, the effect chain, modulation routings. Cubase's own Undo would put only the parameter values back. With VST History, Undo and Redo restore the plug-in's whole state, the name shown in its window included.</p>
+          <div class="chips"><span class="chip key">preset arrows</span><span class="chip key">Undo / Redo</span><span class="chip">VST3 and VST2</span></div>
+        </div>
+        <div class="gesture-text" data-for="jump" hidden>
+          <h3>Jump back</h3>
+          <p>Click an older History entry to jump over several steps at once. The plug-in ends in exactly the state you navigated to. Here the jump crosses a knob edit and two preset switches.</p>
+          <div class="chips"><span class="chip key">click a History entry</span><span class="chip">several steps, one jump</span></div>
+        </div>
+
+    <div id="gesture-cues"></div>
+    <p class="cap" style="margin-top:18px">Recorded in Cubase 16.0.5 with VST History 1.0.0. Click a step to jump to it.</p>
+      </div>
+      <div class="media">
+        <figure class="demo paused" data-clip="knob" id="gesture-demo">
+          <div class="frame">
+            <video muted loop playsinline preload="none" poster="media/knob-poster.webp" aria-label="Recording of a Cubase instrument window beside MixConsole History."><source src="media/knob.mp4" type="video/mp4"></video>
+            <button class="bigplay" type="button" aria-label="Play"><svg viewBox="0 0 24 24"><path fill="currentColor" d="M7 4.5v15l13-7.5z"/></svg></button>
+          </div>
+        </figure>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- 4. before / after -->
+<section id="difference">
+  <div class="wrap split flip">
+    <div class="text">
+      <p class="kicker">5 · See the difference</p>
+      <h2>Same Undo, whole preset back</h2>
+      <p>Same project, same click on the next-preset arrow, same click on Undo. With whole-preset Undo switched off, Undo puts the parameter values back and the preset name and the modulation routings stay. With it on, the plug-in returns to the state it was in before the switch.</p>
+      <div class="ba-btns">
+        <button type="button" data-ba="0" aria-pressed="false">Before: switch off</button>
+        <button type="button" data-ba="100" aria-pressed="false">After: switch on</button>
+      </div>
+    </div>
+    <div class="media">
+      <div class="ba" id="ba">
+        <img class="before" src="media/before.webp" width="900" height="514" loading="lazy" alt="After Undo with whole-preset Undo switched off: the preset name still reads Absolutely 80s and the modulation matrix still shows its routings.">
+        <div class="after"><img src="media/after.webp" width="900" height="514" loading="lazy" alt="After Undo with whole-preset Undo switched on: the preset name reads Init Retrologue 2 again and the modulation matrix is empty."></div>
+        <span class="tag l">Switch off</span><span class="tag r">Switch on</span>
+        <div class="handle"></div>
+        <input type="range" min="0" max="100" value="50" step="1" aria-label="Drag to compare Undo with whole-preset Undo off and on">
+      </div>
+      <p class="cap">Look at the preset name at the top and at the modulation matrix at the bottom. The switch is <span class="path">Whole-preset Undo for preset switches</span>; the History entry is the same in both pictures.</p>
+    </div>
+  </div>
+</section>
+
+<!-- 5. also handy -->
+<section id="handy">
+  <div class="wrap">
+    <p class="kicker">6–7 · Also handy</p>
+    <h2>Insert effects and Kontakt</h2>
+    <div class="handy">
+      <div class="block">
+        <figure class="demo paused" data-clip="insert">
+          <div class="frame">
+            <video muted loop playsinline preload="none" poster="media/insert-poster.webp" aria-label="Recording of a stock Compressor insert with its window open beside MixConsole History: a click on the preset arrow loads a preset and adds one History entry; Undo restores the previous state."><source src="media/insert.mp4" type="video/mp4"></video>
+            <button class="bigplay" type="button" aria-label="Play"><svg viewBox="0 0 24 24"><path fill="currentColor" d="M7 4.5v15l13-7.5z"/></svg></button>
+          </div>
+        </figure>
+        <h3>6 · Insert effects too</h3>
+        <p>The whole preset is restored for an insert effect while its plug-in window is open in Cubase, or when the preset came from Cubase's own preset menu or MediaBay. A switch made with the window closed, or inside an Insert Rack's embedded editor, keeps Cubase's parameter-only Undo.</p>
+        <div class="chips"><span class="chip key">window open</span><span class="chip key">preset menu</span><span class="chip">MediaBay</span></div>
+      </div>
+      <div class="block">
+        <div class="note-frame">
+          <div class="entry">&lt;Plug-in&gt; <em>/</em> Sound change</div>
+          <p class="cap">How the History entry for a load inside Kontakt reads. No clip: the demos use only Cubase's own plug-ins.</p>
+        </div>
+        <h3>7 · Kontakt loads</h3>
+        <p>Loading or removing an instrument inside Kontakt changes no parameter, so Cubase writes no History entry. VST History adds one, and Undo / Redo of it put the whole plug-in state back. It covers a load made in the plug-in's own window, a moment after the plug-in has settled. After a restore, wait about 2 seconds before loading the next sound.</p>
+        <div class="chips"><span class="chip key">Kontakt 7 and 8</span><span class="chip key">plug-in window open</span><span class="chip">wait about 2 s</span></div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- 6. settings and limits -->
+<section id="settings">
+  <div class="wrap">
+    <p class="kicker">Settings and limits</p>
+    <h2>What you can change, and what it does not do</h2>
+    <p class="sub">Find them in <span class="path">Settings &gt; Mods &gt; VST History</span>. A change applies within a few seconds, no restart.</p>
+    <table class="tbl">
+      <thead><tr><th>Setting</th><th>Default</th><th>What it does</th></tr></thead>
+      <tbody>
+        <tr><td>Whole-preset Undo for preset switches</td><td class="def">on</td><td>The master switch. Off: edits are still recorded, but Undo of a preset switch restores parameter values only.</td></tr>
+        <tr><td>Whole-preset Undo for insert effects</td><td class="def">on</td><td>Off leaves insert effects on Cubase's parameter-only Undo. Instruments are not affected.</td></tr>
+        <tr><td>Undo for instrument loads (Kontakt)</td><td class="def">on</td><td>The <code>Sound change</code> entries. Needs the master switch.</td></tr>
+        <tr><td>Parameters that make an edit a preset switch</td><td class="def">2</td><td>An edit that changes at least this many parameters of one plug-in at once gets a whole-preset Undo, even if the plug-in did not announce a switch. 1 to 64; 1 means every edit, knobs included (heavier).</td></tr>
+        <tr><td>Largest plug-in state kept (MB)</td><td class="def">8</td><td>A larger state is not kept; that plug-in's switches fall back to parameter-only Undo. 1 to 512.</td></tr>
+        <tr><td>All kept plug-in states together (MB)</td><td class="def">128</td><td>When reached, the oldest entries lose their stored state and fall back to parameter-only Undo (an entry that is currently undone is never dropped). 8 to 4096.</td></tr>
+      </tbody>
+    </table>
+    <p style="color:#cfd4da">Two more options live only in the settings file <code>settings\vst-history.json</code>: <code>loadUndoPlugins</code> (which plug-ins get <code>Sound change</code> entries; default Kontakt 7 and 8) and <code>optOutPlugins</code> (plug-ins that never use whole-preset Undo).</p>
+    <ul class="nots">
+      <li>Only automatable VST parameters are recorded. Channel strip modules (Gate, Compressor, EQ, ...), sends and Control Room are not covered.</li>
+      <li>A switch that changes no automatable parameter, such as a kit or impulse-response load, makes no History entry and stays non-undoable (Kontakt aside).</li>
+      <li>HALion and Groove Agent lose their internal Ctrl+Z history when a whole state is restored; Serum 2 keeps it, so Ctrl+Z in Serum after a Cubase Undo may step to a stale state. List such a plug-in in <code>optOutPlugins</code> to leave it on stock behaviour.</li>
+      <li>Restoring a whole state cuts the sounding voices of that instrument, as loading a preset by hand does, and runs on the UI thread (7 to 130 ms measured).</li>
+      <li>A preset switch within 0.5 s after an Undo or Redo is recorded as an ordinary parameter-only entry.</li>
+      <li>Only Cubase 16.0.5.174 is supported; on any other build the mod stays inactive. The README lists the rest of the limits.</li>
+    </ul>
+  </div>
+</section>
+
+<!-- 7. get it -->
+<section id="get" class="get">
+  <div class="wrap">
+    <h2>Get VST History</h2>
+    <p class="sub" style="margin-inline:auto">Open source (GPLv3). Download the zip from the latest release, then follow the three steps above.</p>
+    <div class="cta">
+      <a class="btn" href="https://github.com/Cubays/cubays-vst-history/releases/latest">Download the zip</a>
+      <a class="btn ghost" href="https://github.com/Cubays/cubays-vst-history#readme">Read the README</a>
+    </div>
+    <p class="req">Needs Cubase 16.0.5.174 (licensed) and Cubays. Found a problem? <a href="https://github.com/Cubays/cubays-vst-history/issues">Open an issue</a>.</p>
+  </div>
+</section>
+
+<section style="padding:0 0 40px;border-top:0">
+  <div class="wrap">
+    <details>
+      <summary>About the pictures</summary>
+      <p>All recordings and pictures are screen captures of Cubase 16.0.5 with VST History 1.0.0 running, in the English interface, using Cubase's own Retrologue and Compressor. Each frame is cut together from the MixConsole's History panel and the plug-in window, so the two fit side by side; the Time column of the History panel is left out, and the picture of the Settings card is cut at the sides to close the empty gap between the labels and the switches. The mouse pointer, the click rings and the key labels were drawn onto the recordings afterwards, from the steps that drove each take; they match what happened on screen but Cubase itself does not show them. Each clip returns to its starting state at the end by using Undo, and fades back into its first frame. The before and after pictures come from the same steps with the master switch off and on.</p>
+    </details>
+  </div>
+</section>
+
+</main>
+
+<footer>
+  <div class="wrap">
+    <p>VST History is not affiliated with Steinberg. A licensed copy of Cubase is required; neither VST History nor Cubays touches Cubase's licensing. Cubase and Steinberg are trademarks of Steinberg Media Technologies GmbH. VST History is free software under the GPLv3 with the Cubays mod exception.</p>
+  </div>
+</footer>
+
+<script>
+(function(){
+  "use strict";
+  var reduce=window.matchMedia&&window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+  /* ---------- clips: cue points (seconds, caption) ---------- */
+  var CLIPS={
+    preset:{src:"media/preset.mp4",poster:"media/preset-poster.webp",cues:[
+      [0,"The plug-in window shows its preset name"],
+      [1.2,"Click the next-preset arrow"],
+      [1.9,"A new preset loads: one History entry for the whole switch"],
+      [4.2,"Click Undo: the whole preset is back, name included"]]},
+    knob:{src:"media/knob.mp4",poster:"media/knob-poster.webp",cues:[
+      [0,"A stock instrument's window, MixConsole History on the left"],
+      [0.9,"Drag the Volume knob"],
+      [1.9,"An entry appears: the instrument, the parameter and the new value"],
+      [3.5,"Click Undo in the MixConsole: the knob goes back"]]},
+    jump:{src:"media/jump.mp4",poster:"media/jump-poster.webp",cues:[
+      [0,"Three entries: a knob edit and two preset switches"],
+      [1.2,"Click the newest entry: it is undone, the previous preset is back"],
+      [3.2,"Click the first entry: all three are undone in one jump"],
+      [5.4,"Click the empty space below the list: all three come back"]]},
+    insert:{src:"media/insert.mp4",poster:"media/insert-poster.webp",cues:[
+      [0,"A Compressor insert with its window open"],
+      [1.1,"Click the next-preset arrow: a preset loads, one History entry"],
+      [3.1,"Click Undo: the whole preset is back"],
+      [4.8,"Click the previous-preset arrow"],
+      [6.9,"Undo again"]]}
+  };
+
+  var ICON_PLAY='<svg class="i-play" viewBox="0 0 24 24"><path fill="currentColor" d="M7 4.5v15l13-7.5z"/></svg>';
+  var ICON_PAUSE='<svg class="i-pause" viewBox="0 0 24 24"><path fill="currentColor" d="M6 4.5h4v15H6zM14 4.5h4v15h-4z"/></svg>';
+  function fmt(t){t=Math.max(0,t||0);var m=Math.floor(t/60),s=Math.floor(t%60);return m+":"+(s<10?"0":"")+s;}
+  function updatePP(d){
+    if(!d)return;var b=d.querySelector(".pp");if(!b)return;
+    b.setAttribute("aria-label",d.classList.contains("paused")?"Play":"Pause");
+  }
+
+  /* ---------- demo player ---------- */
+  function Demo(el,withControls){
+    var self=this;
+    this.el=el;this.v=el.querySelector("video");this.clip=el.getAttribute("data-clip");
+    this.inView=true;this.userPaused=reduce;
+    var frame=el.querySelector(".frame");
+    this.big=el.querySelector(".bigplay");
+    var bar=document.createElement("div");bar.className="bar";
+    bar.innerHTML='<button class="pp" type="button">'+ICON_PLAY+ICON_PAUSE+'</button><input class="scrub" type="range" min="0" max="1000" value="0" step="1"><span class="time">0:00 / 0:00</span>';
+    el.appendChild(bar);
+    this.pp=bar.querySelector(".pp");this.scrub=bar.querySelector(".scrub");this.time=bar.querySelector(".time");
+    this.list=document.createElement("ol");this.list.className="cues";el.appendChild(this.list);
+    this.pp.addEventListener("click",function(){self.toggle();});
+    this.big.addEventListener("click",function(){self.userPaused=false;self.play();});
+    this.v.addEventListener("click",function(){self.toggle();});
+    this.scrub.addEventListener("input",function(){
+      var d=self.v.duration||0;self.v.currentTime=d*self.scrub.value/1000;self.userPaused=true;self.v.pause();self.sync();
+    });
+    this.v.addEventListener("play",function(){el.classList.remove("paused");updatePP(el);});
+    this.v.addEventListener("pause",function(){el.classList.add("paused");updatePP(el);});
+    this.v.addEventListener("timeupdate",function(){self.sync();});
+    this.v.addEventListener("loadedmetadata",function(){self.sync();});
+    el.addEventListener("keydown",function(e){
+      if(e.key===" "&&e.target===self.v){e.preventDefault();self.toggle();}
+    });
+    el.tabIndex=-1;
+    el._demo=this;
+    this.load(this.clip,true);
+    if("IntersectionObserver" in window){
+      new IntersectionObserver(function(es){
+        es.forEach(function(en){self.inView=en.isIntersecting;self.auto();});
+      },{threshold:.35}).observe(el);
+    }
+  }
+  Demo.prototype.load=function(name,initial){
+    var c=CLIPS[name];if(!c)return;
+    this.clip=name;this.el.setAttribute("data-clip",name);
+    var src=this.v.querySelector("source");
+    if(!initial||src.getAttribute("src")!==c.src){src.setAttribute("src",c.src);this.v.setAttribute("poster",c.poster);this.v.load();}
+    this.renderCues();this.sync();
+  };
+  Demo.prototype.renderCues=function(){
+    var self=this,c=CLIPS[this.clip];this.list.innerHTML="";
+    c.cues.forEach(function(q,i){
+      var li=document.createElement("li"),b=document.createElement("button");
+      b.type="button";b.innerHTML="<b>"+(i+1)+"</b><span></span>";
+      b.lastChild.textContent=q[1];
+      b.addEventListener("click",function(){self.v.currentTime=q[0];self.userPaused=true;self.v.pause();self.sync();});
+      li.appendChild(b);self.list.appendChild(li);
+    });
+  };
+  Demo.prototype.sync=function(){
+    var d=this.v.duration||0,t=this.v.currentTime||0;
+    if(d)this.scrub.value=Math.round(1000*t/d);
+    this.time.textContent=fmt(t)+" / "+fmt(d);
+    var c=CLIPS[this.clip],idx=0;
+    for(var i=0;i<c.cues.length;i++){if(t>=c.cues[i][0]-0.05)idx=i;}
+    [].forEach.call(this.list.querySelectorAll("button"),function(b,i){b.classList.toggle("on",i===idx);});
+  };
+  Demo.prototype.play=function(){var p=this.v.play();if(p&&p.catch)p.catch(function(){});};
+  Demo.prototype.toggle=function(){if(this.v.paused){this.userPaused=false;this.play();}else{this.userPaused=true;this.v.pause();}};
+  Demo.prototype.auto=function(){
+    if(!this.inView){this.v.pause();return;}
+    if(!this.userPaused&&this.v.paused&&!document.hidden)this.play();
+  };
+  var demos=[];
+  [].forEach.call(document.querySelectorAll(".demo"),function(el){demos.push(new Demo(el));});
+  document.addEventListener("visibilitychange",function(){
+    demos.forEach(function(d){if(document.hidden)d.v.pause();else d.auto();});
+  });
+
+  /* ---------- gesture tabs: one shared frame ---------- */
+  var gdemo=document.getElementById("gesture-demo");
+  document.getElementById("gesture-cues").appendChild(gdemo._demo.list);
+  var tabs=[].slice.call(document.querySelectorAll(".tabs [role=tab]"));
+  function selectTab(t,focus){
+    var name=t.getAttribute("data-clip");
+    tabs.forEach(function(x){x.setAttribute("aria-selected",x===t?"true":"false");x.tabIndex=x===t?0:-1;});
+    [].forEach.call(document.querySelectorAll(".gesture-text"),function(g){g.hidden=g.getAttribute("data-for")!==name;});
+    var d=gdemo._demo;d.userPaused=reduce;d.load(name);
+    d.v.setAttribute("aria-label","Recording: "+t.textContent.replace(/^\d+ · /,""));
+    if(!reduce)d.play();
+    if(focus)t.focus();
+  }
+  tabs.forEach(function(t,i){
+    t.tabIndex=i===0?0:-1;
+    t.addEventListener("click",function(){selectTab(t);});
+    t.addEventListener("keydown",function(e){
+      var k=e.key,n=tabs.length,j=-1;
+      if(k==="ArrowRight")j=(i+1)%n;else if(k==="ArrowLeft")j=(i+n-1)%n;
+      if(j>=0){e.preventDefault();selectTab(tabs[j],true);}
+    });
+  });
+
+  /* ---------- before / after ---------- */
+  var ba=document.getElementById("ba"),bar=ba.querySelector("input"),btns=[].slice.call(document.querySelectorAll("[data-ba]"));
+  function setPos(p){
+    ba.style.setProperty("--pos",p+"%");bar.value=p;
+    btns.forEach(function(b){b.setAttribute("aria-pressed",String(+b.getAttribute("data-ba")===+p));});
+  }
+  bar.addEventListener("input",function(){setPos(+bar.value);});
+  btns.forEach(function(b){b.addEventListener("click",function(){
+    var to=+b.getAttribute("data-ba"),from=+bar.value;
+    if(reduce){setPos(to);return;}
+    var t0=null;
+    (function step(ts){t0=t0||ts;var k=Math.min(1,(ts-t0)/380),e=1-Math.pow(1-k,3);setPos(Math.round(from+(to-from)*e));if(k<1)requestAnimationFrame(step);})(performance.now());
+  });});
+  setPos(50);
+
+  /* ---------- start ---------- */
+  if(!reduce){
+    // autoplay starts once the first frame is ready; the observer pauses clips that are off screen
+    demos.forEach(function(d){d.auto();});
+  }
+})();
+</script>
+</body>
+</html>
