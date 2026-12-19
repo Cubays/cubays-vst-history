@@ -18,7 +18,7 @@ Try it: add an instrument, turn a knob in its window, open MixConsole History an
 
 ## Install
 
-Needs Cubase 16.0.5.174 (the only supported build; on any other build the mod stays inactive) and Cubays 1.0.0 or later.
+Needs Cubase 16.0.10 and Cubays 1.2.0 or later.
 
 VST History is not affiliated with Steinberg. A licensed Cubase is required; neither VST History nor Cubays touches Cubase's licensing.
 
@@ -82,7 +82,7 @@ cmake -S . -B build -G "NMake Makefiles" -DCMAKE_BUILD_TYPE=RelWithDebInfo
 cmake --build build
 ```
 
-The staged mod folder (`mod.json`, `vst-history.dll`, `CHANGELOG.md`, `CHANGELOG.zh-CN.md`) and `vst-history-1.0.0.zip` come out in `dist\`. To install, copy
+The staged mod folder (`mod.json`, `vst-history.dll`, `CHANGELOG.md`, `CHANGELOG.zh-CN.md`) and `vst-history-1.2.0.zip` come out in `dist\`. To install, copy
 `dist\vst-history` to `%APPDATA%\Cubays\mods\vst-history`, or use Cubays' "Install .zip". The mod is built against the Cubays mod
 SDK in `sdk/` (MIT); `sdk/CUBAYS_VERSION` names the Cubays version that copy came from. The guide for mod authors is `sdk/docs/MODS.md` (task index: `sdk/docs/API-INDEX.md`).
 

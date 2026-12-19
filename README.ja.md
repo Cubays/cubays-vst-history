@@ -20,7 +20,7 @@ Cubase 13 以降、VST インストゥルメントのウィンドウで行った
 
 ## インストール
 
-Cubase 16.0.5.174（対応する唯一のビルド。ほかのビルドでは Mod は無効のままです）と Cubays 1.0.0 以降が必要です。
+Cubase 16.0.10 と Cubays 1.2.0 以降が必要です。
 
 VST History は Steinberg とは無関係です。正規ライセンスの Cubase が必要です。VST History も Cubays も、Cubase のライセンス管理には一切手を加えません。
 

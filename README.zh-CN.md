@@ -20,7 +20,7 @@
 
 ## 安装
 
-需要 Cubase 16.0.5.174（唯一支持的版本；其他版本下本 Mod 不会启用）和 Cubays 1.0.0 或更高版本。
+需要 Cubase 16.0.10 和 Cubays 1.2.0 或更高版本。
 
 VST History 与 Steinberg 没有隶属关系。需要一份正版授权的 Cubase；VST History 和 Cubays 都不接触 Cubase 的授权。
 

@@ -337,7 +337,7 @@ inline uint64_t carrierFirstMsOnRearm(uint64_t firstMs, uint64_t now) { return f
 
 struct ValueKey {
     uint64_t instanceId;
-    int32_t  tag;
+    uint32_t tag;
     int32_t  pad;
 };
 static_assert(sizeof(ValueKey) == 16, "ValueKey layout");
