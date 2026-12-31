@@ -56,7 +56,7 @@ File only (`settings\vst-history.json`):
 - Rack instruments need at least one active audio output to appear in MixConsole History. Entries are bound to the instrument's first active output; if that output is deactivated while others stay active, its earlier entries disappear (Cubase's channel-lifetime rule) and later edits bind to the next output.
 - Delete a track or instrument, edit another one, then Project Undo: the pre-delete edit is not recorded if another edit committed before the undo.
 - A plug-in that starts an editing gesture and never ends it makes Cubase hold MixConsole History commits until the gesture ends or the transport stops. Stock Cubase has the same limit for insert effects; admitting instruments widens the exposure.
-- A change a plug-in never announces (for example drawing a wavetable) is not seen: Undo of a later switch also rolls it back, and an Undo then Redo of a switch loses such a change made after it.
+- A change a plug-in never announces (for example drawing a wavetable, or switching one in Serum 2 or Current) is not seen: Undo of a later switch also rolls it back, and an Undo then Redo of a switch loses such a change made after it.
 - Restoring a whole state cuts sounding voices of that instrument, as loading a preset by hand does, and runs on the UI thread (7 to 130 ms measured with Serum 2, Retrologue and Groove Agent). A gesture that moves two or more parameters at once (an X/Y pad, a macro) also gets a whole-state Undo, which is correct but heavier.
 - Quick successive switches within Cubase's 0.3 s commit window end up in one entry; a preset switch within 0.5 s after an Undo / Redo is recorded as an ordinary parameter-only entry.
 - If a restored state changes a plug-in's latency, Cubase re-activates the insert: reverb and delay tails are cut and a short gap is possible (not triggered by the plug-ins tested).
@@ -64,6 +64,11 @@ File only (`settings\vst-history.json`):
 - Memory: one stored state per kept entry (about two for a switch made through Cubase's own preset load) plus one per plug-in whose window is open. Under the default caps that is for example about 16,000 entries of a 4 KB state or 185 of a 350 KB one. Stored states are freed within a couple of seconds after a project is closed.
 - Kontakt `Sound change` entries: nothing is recorded while the plug-in window is closed, while the mod's own restore is being echoed back, for a GUI action that leaves the state (almost) unchanged (under 512 bytes), or for a plug-in that keeps announcing changes for over 5 seconds. Editing the entry's last automatable parameter by hand within about a second of a load can leave that parameter at the entry's value after an Undo / Redo round trip. A Kontakt change made with its window closed is not undoable on its own.
 - Kontakt 8 itself can crash when Cubase quits after one of its library items failed to load ("File not found" / "Content Missing"); this happens without the mod too.
+- For an insert effect, a preset switch made with its plug-in window closed, or inside an Insert Rack embedded editor, is undone in parameter values only (a preset from Cubase's preset menu or MediaBay is restored in full). Switch in the plug-in's own window instead.
+- After a whole-preset Undo, HALion and Groove Agent have lost their own Ctrl+Z history, and Ctrl+Z inside Serum 2 may step to a stale state. List such a plug-in in `optOutPlugins` to keep Cubase's parameter-only Undo.
+- ARA plug-ins such as Melodyne or SpectraLayers keep their edits outside the plug-in state: list them in `optOutPlugins`, or turn **Whole-preset Undo for insert effects** off.
+
+If one of these gets in your way, [open an issue](https://github.com/Cubays/cubays-vst-history/issues). Fixes are welcome as a pull request; the [contribution guide](https://github.com/Cubays/cubays/blob/main/CONTRIBUTING.md) says what to send.
 
 ## Changelog
 
@@ -82,7 +87,7 @@ cmake -S . -B build -G "NMake Makefiles" -DCMAKE_BUILD_TYPE=RelWithDebInfo
 cmake --build build
 ```
 
-The staged mod folder (`mod.json`, `vst-history.dll`, `CHANGELOG.md`, `CHANGELOG.zh-CN.md`) and `vst-history-1.2.0.zip` come out in `dist\`. To install, copy
+The staged mod folder (`mod.json`, `vst-history.dll`, `CHANGELOG.md`, `CHANGELOG.zh-CN.md`) and `vst-history-1.2.1.zip` come out in `dist\`. To install, copy
 `dist\vst-history` to `%APPDATA%\Cubays\mods\vst-history`, or use Cubays' "Install .zip". The mod is built against the Cubays mod
 SDK in `sdk/` (MIT); `sdk/CUBAYS_VERSION` names the Cubays version that copy came from. The guide for mod authors is `sdk/docs/MODS.md` (task index: `sdk/docs/API-INDEX.md`).
 
